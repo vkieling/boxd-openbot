@@ -14,6 +14,14 @@ one-time claim if you give it one, and saves checkpoints and snapshots so you
 can roll back or make more servers. A boxd machine is a full Ubuntu 24.04 VM
 (KVM microVM) with systemd, which OpenBot's installer needs.
 
+## Demo
+
+A live, signed-in OpenBot server cloned into a second server, agents
+included, with one claim. The fork wait is sped up 4×.
+([MP4 version](assets/demo-fork.mp4))
+
+![boxd-openbot fork kind-foam kind-foam-2 --reidentify](assets/demo-fork.gif)
+
 ## Install
 
 The package is not on npm yet. Install it from GitHub:
