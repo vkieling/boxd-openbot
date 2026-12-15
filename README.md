@@ -330,6 +330,7 @@ boxd env set OPENBOT_BOXD_API_KEY --secret --domains boxd.sh,*.boxd.sh --scope p
 # (asks for the value in a terminal)
 
 # On the machine (ssh NAME.boxd): pass the placeholder and boxd's egress CA to OpenBot
+sudo install -d /etc/systemd/system/openbot.service.d
 printf '[Service]\nEnvironment=OPENBOT_BOXD_API_KEY=%s\nEnvironment=NODE_EXTRA_CA_CERTS=/usr/local/share/ca-certificates/boxd-egress.crt\n' \
   "$OPENBOT_BOXD_API_KEY" | sudo tee /etc/systemd/system/openbot.service.d/boxd-key.conf >/dev/null
 sudo chmod 600 /etc/systemd/system/openbot.service.d/boxd-key.conf
