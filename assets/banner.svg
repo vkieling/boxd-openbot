@@ -1,0 +1,58 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="400" viewBox="0 0 1280 400" role="img" aria-label="boxd-openbot: OpenBot servers on boxd microVMs. Unofficial.">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#0B1220"/>
+      <stop offset="1" stop-color="#0E1728"/>
+    </linearGradient>
+    <pattern id="grid" width="32" height="32" patternUnits="userSpaceOnUse">
+      <circle cx="2" cy="2" r="1.2" fill="#1C2B45"/>
+    </pattern>
+  </defs>
+
+  <rect width="1280" height="400" fill="url(#bg)"/>
+  <rect width="1280" height="400" fill="url(#grid)" opacity="0.55"/>
+
+  <!-- Decorative ring -->
+  <circle cx="1090" cy="200" r="230" fill="none" stroke="#16243C" stroke-width="2"/>
+  <circle cx="1090" cy="200" r="160" fill="none" stroke="#16243C" stroke-width="2" stroke-dasharray="6 10"/>
+
+  <!-- Stacked microVM cards -->
+  <g>
+    <rect x="948" y="112" width="244" height="60" rx="14" fill="#111D33" stroke="#22375A" stroke-width="2"/>
+    <circle cx="978" cy="142" r="6" fill="#5EEAD4"/>
+    <rect x="998" y="131" width="96" height="8" rx="4" fill="#2C4468"/>
+    <rect x="998" y="147" width="60" height="8" rx="4" fill="#1F3352"/>
+
+    <rect x="924" y="184" width="244" height="60" rx="14" fill="#12203A" stroke="#27406A" stroke-width="2"/>
+    <circle cx="954" cy="214" r="6" fill="#5EEAD4"/>
+    <rect x="974" y="203" width="112" height="8" rx="4" fill="#33507B"/>
+    <rect x="974" y="219" width="72" height="8" rx="4" fill="#22385C"/>
+
+    <rect x="948" y="256" width="244" height="60" rx="14" fill="#111D33" stroke="#22375A" stroke-width="2"/>
+    <circle cx="978" cy="286" r="6" fill="#FBBF24"/>
+    <rect x="998" y="275" width="84" height="8" rx="4" fill="#2C4468"/>
+    <rect x="998" y="291" width="52" height="8" rx="4" fill="#1F3352"/>
+  </g>
+
+  <!-- Connector accent -->
+  <path d="M896 142 H924 V286 H948" fill="none" stroke="#5EEAD4" stroke-width="2" stroke-linecap="round" opacity="0.5"/>
+
+  <!-- Unofficial tag -->
+  <g>
+    <rect x="72" y="58" width="148" height="34" rx="17" fill="#2A2210" stroke="#FBBF24" stroke-width="1.5"/>
+    <circle cx="92" cy="75" r="4" fill="#FBBF24"/>
+    <text x="104" y="80" font-family="Menlo, DejaVu Sans Mono, Liberation Mono, monospace" font-size="15" font-weight="700" letter-spacing="2" fill="#FBBF24">UNOFFICIAL</text>
+  </g>
+
+  <!-- Title -->
+  <text x="68" y="212" font-family="Helvetica Neue, Helvetica, Arial, DejaVu Sans, sans-serif" font-size="96" font-weight="700" letter-spacing="-2">
+    <tspan fill="#5EEAD4">boxd</tspan><tspan fill="#F2F6FC">-openbot</tspan>
+  </text>
+
+  <!-- Subtitle -->
+  <text x="74" y="266" font-family="Helvetica Neue, Helvetica, Arial, DejaVu Sans, sans-serif" font-size="31" fill="#9FB3CE">OpenBot servers on boxd microVMs</text>
+
+  <!-- Footer rule and note -->
+  <line x1="72" y1="318" x2="880" y2="318" stroke="#1E2C44" stroke-width="1.5"/>
+  <text x="74" y="352" font-family="Helvetica Neue, Helvetica, Arial, DejaVu Sans, sans-serif" font-size="18" fill="#6B809C">Community tool. Not affiliated with or endorsed by boxd or OpenBot.</text>
+</svg>

@@ -1,0 +1,30 @@
+# Changelog
+
+## 0.1.0 - 2026-12-15
+
+Initial TypeScript release. Replaces the bash prototype kept in `legacy/`.
+
+- `boxd-openbot` CLI and library on top of `@boxd-sh/sdk`, with one command
+  per task and support for Node.js 22.19 or newer.
+- `create NAME`: creates a boxd machine labelled `app=openbot` and
+  `created-by=boxd-openbot`, waits up to 120 seconds until it is ready, saves a
+  `pre-openbot` checkpoint, installs OpenBot with its public installer, verifies
+  `sudo openbot status`, saves an `openbot-installed` checkpoint, and prints
+  the next steps.
+- Sizes `1x4`, `2x8`, `4x16` and `8x32` (`--size`), starting from a snapshot
+  with `--from-snapshot`, and `--no-checkpoint` to skip checkpoints.
+- One-time sign-in with `--claim-file PATH` or `--claim-env VAR`. The claim
+  travels only on stdin to OpenBot's installer and is never printed.
+- `--always-on` disables boxd's idle suspend and hibernate timeouts, and
+  `--delete-after DUR|CRON` on `create` (a duration only on `fork`) sets a
+  wall-clock delete timer.
+- `fork SOURCE NEW_NAME`: creates a new machine from an existing one.
+- `bake NAME SNAPSHOT`: warns if the server is signed in, then saves a boxd
+  snapshot to use as a template.
+- `status NAME`, `list`, `logs NAME [-n N]`, and `destroy NAME [-y]`.
+- `--dry-run` validates inputs and prints the plan without touching boxd;
+  `--json` gives machine-readable output on `status` and `list`.
+- `examples/`: quick start, a persistent server hibernated through the boxd
+  CLI, and parallel forks of an unsigned-in base.
+- Unit tests against an in-memory fake boxd API, plus a live test
+  (`npm run test:live`, opt-in with `BOXD_E2E=1`).

@@ -1,0 +1,543 @@
+// Small dependency-free argv parser and command/help definitions.
+
+export interface FlagSpec {
+	name: string;
+	short?: string;
+	takesValue: boolean;
+	valueName?: string;
+	description: string;
+}
+
+export interface CommandSpec {
+	name: string;
+	aliases: string[];
+	usage: string;
+	summary: string;
+	minPositionals: number;
+	maxPositionals: number;
+	positionalNames: string[];
+	flags: FlagSpec[];
+	help: string;
+}
+
+const COMMAND_FLAGS: FlagSpec[] = [
+	{
+		name: "dry-run",
+		takesValue: false,
+		description: "Print the commands instead of running them",
+	},
+	{
+		name: "json",
+		takesValue: false,
+		description: "Print JSON output",
+	},
+];
+
+const createHelp = `Usage: boxd-openbot create NAME [--size 1x4|2x8|4x16|8x32]
+                               [--from-snapshot SNAP]
+                               [--claim-file PATH | --claim-env VAR] [--always-on]
+                               [--delete-after DUR|CRON] [--no-checkpoint] [--dry-run]
+
+Creates a boxd machine labeled app=openbot and created-by=boxd-openbot, waits
+up to 120 s for it to be running, takes a 'pre-openbot' checkpoint, installs
+OpenBot (with the claim if one is given), verifies \`sudo openbot status\`,
+takes an 'openbot-installed' checkpoint, and prints next steps (ssh +
+\`sudo openbot login\` when no claim was given).
+
+  --size 1x4|2x8|4x16|8x32  VM size (default 2x8). Not allowed with
+                            --from-snapshot: snapshot restores keep the
+                            snapshot's size.
+  --from-snapshot SNAP      Start from a snapshot (name, name@version, or id).
+                            If it already contains OpenBot (command -v openbot)
+                            and no claim is given, the install and pre-openbot
+                            checkpoint are skipped. With a claim, the installer
+                            re-runs to redeem the claim.
+  --claim-file PATH         One-time OpenBot server claim, read from PATH. The
+                            claim is piped to the installer on stdin and never
+                            echoed.
+  --claim-env VAR           One-time OpenBot server claim, read from
+                            environment variable VAR (never from argv).
+  --always-on               Set auto-suspend.timeout and auto-hibernate.timeout
+                            to 0 so the VM never sleeps. Costs more: no
+                            idle-hibernation savings.
+  --delete-after DUR|CRON   Destroy the machine after DUR (3600, 90m, 2h, 7d)
+                            or at a UTC cron time. Irreversible.
+  --no-checkpoint           Skip the pre-openbot and openbot-installed
+                            checkpoints.
+  --dry-run                 Print the commands instead of running them.
+
+Claims come from the OpenBot desktop app: Add server -> Other options -> New
+server on another computer. They work once and expire after 15 minutes.`;
+
+const forkHelp = `Usage: boxd-openbot fork SRC NEW [--delete-after DUR] [--dry-run]
+
+Forks the boxd machine SRC into a new machine NEW labeled app=openbot.
+
+A fork copies memory and disk, including the OpenBot server's sign-in and data:
+both machines are signed in as the same OpenBot server identity. Prefer forking
+a server that is not signed in yet, or sign the fork out with
+\`sudo openbot logout\` (ssh NEW.boxd) and sign in separately.
+
+  --delete-after DUR  Destroy the fork after DUR (3600, 90m, 2h, 7d).
+  --dry-run           Print the commands instead of running them.`;
+
+const bakeHelp = `Usage: boxd-openbot bake NAME SNAP [--dry-run]
+
+Checks \`sudo openbot status\` on NAME, warns if the server is signed in, then
+saves a boxd snapshot named SNAP (memory + disk) to use as a template:
+
+  boxd-openbot create another-server --from-snapshot SNAP
+
+Bake a freshly installed, not-yet-signed-in server: a snapshot of a signed-in
+server copies its OpenBot identity and data to every machine made from it.`;
+
+const statusHelp = `Usage: boxd-openbot status NAME [--json] [--dry-run]
+
+Shows the boxd machine status (from \`boxd machine get NAME --json\`) and then
+runs \`sudo openbot status\` inside the machine. With --json prints one JSON
+object combining the machine fields and the parsed OpenBot status.`;
+
+const listHelp = `Usage: boxd-openbot list [--json] [--dry-run]
+
+Lists machines labeled app=openbot via
+\`boxd machine list --label app=openbot --json\`. With --json prints the raw
+array as JSON instead of a table.`;
+
+const logsHelp = `Usage: boxd-openbot logs NAME [-n N] [--dry-run]
+
+Shows the last N journal lines of openbot.service (default 100) with
+\`sudo journalctl -u openbot.service -n N --no-pager\`.`;
+
+const destroyHelp = `Usage: boxd-openbot destroy NAME [-y] [--dry-run]
+
+Destroys the machine with \`boxd machine remove NAME -y --json\`. Asks for
+confirmation first unless -y is given. The disk and everything on it is gone.`;
+
+export const COMMANDS: CommandSpec[] = [
+	{
+		name: "create",
+		aliases: [],
+		usage: "boxd-openbot create NAME [options]",
+		summary:
+			"Create a boxd machine, install OpenBot, checkpoint, print next steps",
+		minPositionals: 1,
+		maxPositionals: 1,
+		positionalNames: ["NAME"],
+		flags: [
+			...COMMAND_FLAGS,
+			{
+				name: "size",
+				takesValue: true,
+				valueName: "SIZE",
+				description: "VM size: 1x4, 2x8 (default), 4x16 or 8x32",
+			},
+			{
+				name: "from-snapshot",
+				takesValue: true,
+				valueName: "SNAP",
+				description: "Start from a snapshot (name, name@version, or id)",
+			},
+			{
+				name: "claim-file",
+				takesValue: true,
+				valueName: "PATH",
+				description: "Read a one-time OpenBot server claim from PATH",
+			},
+			{
+				name: "claim-env",
+				takesValue: true,
+				valueName: "VAR",
+				description: "Read a one-time OpenBot server claim from VAR",
+			},
+			{
+				name: "always-on",
+				takesValue: false,
+				description: "Disable auto-suspend and auto-hibernate (higher cost)",
+			},
+			{
+				name: "delete-after",
+				takesValue: true,
+				valueName: "DUR|CRON",
+				description: "Destroy after DUR (3600, 90m, 2h, 7d) or UTC cron",
+			},
+			{
+				name: "no-checkpoint",
+				takesValue: false,
+				description: "Skip the pre-openbot and openbot-installed checkpoints",
+			},
+		],
+		help: createHelp,
+	},
+	{
+		name: "fork",
+		aliases: [],
+		usage: "boxd-openbot fork SRC NEW [--delete-after DUR]",
+		summary: "Fork a machine as a new OpenBot server",
+		minPositionals: 2,
+		maxPositionals: 2,
+		positionalNames: ["SRC", "NEW"],
+		flags: [
+			...COMMAND_FLAGS,
+			{
+				name: "delete-after",
+				takesValue: true,
+				valueName: "DUR",
+				description: "Destroy the fork after DUR (e.g. 2h, 7d)",
+			},
+		],
+		help: forkHelp,
+	},
+	{
+		name: "bake",
+		aliases: [],
+		usage: "boxd-openbot bake NAME SNAP",
+		summary:
+			"Save an installed (ideally not signed-in) server as a reusable snapshot",
+		minPositionals: 2,
+		maxPositionals: 2,
+		positionalNames: ["NAME", "SNAP"],
+		flags: [...COMMAND_FLAGS],
+		help: bakeHelp,
+	},
+	{
+		name: "status",
+		aliases: [],
+		usage: "boxd-openbot status NAME",
+		summary: "Show the boxd machine status and `sudo openbot status`",
+		minPositionals: 1,
+		maxPositionals: 1,
+		positionalNames: ["NAME"],
+		flags: [...COMMAND_FLAGS],
+		help: statusHelp,
+	},
+	{
+		name: "list",
+		aliases: ["ls"],
+		usage: "boxd-openbot list",
+		summary: "List machines labeled app=openbot",
+		minPositionals: 0,
+		maxPositionals: 0,
+		positionalNames: [],
+		flags: [...COMMAND_FLAGS],
+		help: listHelp,
+	},
+	{
+		name: "logs",
+		aliases: [],
+		usage: "boxd-openbot logs NAME [-n N]",
+		summary:
+			"Show the last N lines (default 100) of the OpenBot systemd unit(s)",
+		minPositionals: 1,
+		maxPositionals: 1,
+		positionalNames: ["NAME"],
+		flags: [
+			...COMMAND_FLAGS,
+			{
+				name: "n",
+				short: "n",
+				takesValue: true,
+				valueName: "N",
+				description: "Number of journal lines (default 100)",
+			},
+		],
+		help: logsHelp,
+	},
+	{
+		name: "destroy",
+		aliases: ["rm"],
+		usage: "boxd-openbot destroy NAME [-y]",
+		summary: "Destroy a machine (asks for confirmation unless -y)",
+		minPositionals: 1,
+		maxPositionals: 1,
+		positionalNames: ["NAME"],
+		flags: [
+			...COMMAND_FLAGS,
+			{
+				name: "yes",
+				short: "y",
+				takesValue: false,
+				description: "Skip the confirmation prompt",
+			},
+		],
+		help: destroyHelp,
+	},
+];
+
+export const MAIN_USAGE = `boxd-openbot — one-command OpenBot servers on boxd cloud VMs
+
+Usage:
+  boxd-openbot [--dry-run] [--json] <command> [arguments] [--dry-run]
+  boxd-openbot --help
+  boxd-openbot <command> --help
+
+Commands:
+  create NAME [options]   Create a boxd machine, install OpenBot, checkpoint, print next steps
+  fork SRC NEW            Fork a machine as another OpenBot server
+  bake NAME SNAP          Save an installed (ideally not signed-in) server as a reusable snapshot
+  status NAME             Show the boxd machine status and \`sudo openbot status\`
+  list                    List machines labeled app=openbot
+  logs NAME [-n N]        Show the last N lines (default 100) of the OpenBot systemd unit(s)
+  destroy NAME [-y]       Destroy a machine (asks for confirmation unless -y)
+
+Global options:
+  --dry-run               Print the boxd commands instead of running them
+  --json                  Print machine output as JSON (status, list)
+  -h, --help              Show this help
+  -V, --version           Show the version
+
+create options:
+  --size 1x4|2x8|4x16|8x32  VM size (default 2x8)
+  --from-snapshot SNAP      Create from a snapshot (e.g. one made with \`bake\`); keeps its size
+  --claim-file PATH         Read a one-time OpenBot server claim from PATH (never echoed)
+  --claim-env VAR           Read a one-time OpenBot server claim from environment variable VAR
+  --always-on               Set auto-suspend and auto-hibernate timeouts to 0 (higher cost)
+  --delete-after DUR|CRON   Destroy the machine after DUR (e.g. 2h, 7d) or at a UTC cron time
+  --no-checkpoint           Skip the pre-openbot and openbot-installed checkpoints
+  --dry-run                 Print the commands instead of running them
+
+Examples:
+  boxd-openbot create my-openbot
+  boxd-openbot create my-openbot --size 4x16 --always-on --delete-after 7d
+  boxd-openbot create my-openbot --claim-file ~/.config/openbot/claim
+  boxd-openbot create my-openbot --claim-env OPENBOT_CLAIM   # VAR already exported
+  boxd-openbot create my-openbot-2 --from-snapshot openbot-template
+  boxd-openbot fork my-openbot my-openbot-2
+  boxd-openbot list
+  boxd-openbot status my-openbot
+  boxd-openbot logs my-openbot -n 50
+  boxd-openbot bake my-openbot openbot-template
+  boxd-openbot destroy my-openbot -y`;
+
+export interface ParsedArgs {
+	command?: string;
+	positionals: string[];
+	flags: Record<string, string | boolean>;
+}
+
+export type ParseResult =
+	| { kind: "help"; text: string }
+	| { kind: "version" }
+	| { kind: "run"; command: CommandSpec; args: ParsedArgs }
+	| {
+			kind: "error";
+			message: string;
+			usage: string;
+			exitCode: number;
+	  };
+
+export function findCommand(name: string): CommandSpec | undefined {
+	return COMMANDS.find(
+		(command) => command.name === name || command.aliases.includes(name),
+	);
+}
+
+export function commandHelp(name: string): string | undefined {
+	const command = findCommand(name);
+	return command?.help;
+}
+
+function errorResult(
+	message: string,
+	usage: string,
+	exitCode = 2,
+): ParseResult {
+	return { kind: "error", message, usage, exitCode };
+}
+
+function splitLongOption(arg: string): { name: string; value?: string } {
+	const body = arg.slice(2);
+	const eq = body.indexOf("=");
+	if (eq === -1) {
+		return { name: body };
+	}
+	return { name: body.slice(0, eq), value: body.slice(eq + 1) };
+}
+
+export function parseArgs(argv: string[]): ParseResult {
+	let index = 0;
+	const globalFlags: Record<string, string | boolean> = {};
+
+	while (index < argv.length) {
+		const arg = argv[index] as string;
+		if (arg === "--") {
+			index += 1;
+			break;
+		}
+		if (arg === "-h" || arg === "--help") {
+			return { kind: "help", text: MAIN_USAGE };
+		}
+		if (arg === "-V" || arg === "--version") {
+			return { kind: "version" };
+		}
+		if (arg === "--dry-run" || arg === "--json") {
+			globalFlags[arg.slice(2)] = true;
+			index += 1;
+			continue;
+		}
+		if (arg.startsWith("-")) {
+			return errorResult(
+				`unknown global option: ${arg} (try 'boxd-openbot --help')`,
+				MAIN_USAGE,
+			);
+		}
+		break;
+	}
+
+	const commandToken = argv[index];
+	if (commandToken === undefined) {
+		return errorResult(
+			"missing command (try 'boxd-openbot --help')",
+			MAIN_USAGE,
+		);
+	}
+	index += 1;
+
+	if (commandToken === "help") {
+		const target = argv[index];
+		if (target !== undefined) {
+			const help = commandHelp(target);
+			if (help === undefined) {
+				return errorResult(
+					`unknown command: ${target} (try 'boxd-openbot --help')`,
+					MAIN_USAGE,
+				);
+			}
+			return { kind: "help", text: help };
+		}
+		return { kind: "help", text: MAIN_USAGE };
+	}
+
+	const spec = findCommand(commandToken);
+	if (spec === undefined) {
+		return errorResult(
+			`unknown command: ${commandToken} (try 'boxd-openbot --help')`,
+			MAIN_USAGE,
+		);
+	}
+
+	const positionals: string[] = [];
+	const flags: Record<string, string | boolean> = { ...globalFlags };
+	let afterDoubleDash = false;
+
+	const usageError = (message: string): ParseResult =>
+		errorResult(
+			`${message} (try 'boxd-openbot ${spec.name} --help')`,
+			`Usage: ${spec.usage}`,
+		);
+
+	while (index < argv.length) {
+		const arg = argv[index] as string;
+		if (afterDoubleDash) {
+			positionals.push(arg);
+			index += 1;
+			continue;
+		}
+		if (arg === "--") {
+			afterDoubleDash = true;
+			index += 1;
+			continue;
+		}
+		if (arg === "-h" || arg === "--help") {
+			return { kind: "help", text: spec.help };
+		}
+		if (arg === "--dry-run" || arg === "--json") {
+			flags[arg.slice(2)] = true;
+			index += 1;
+			continue;
+		}
+		if (arg.startsWith("--")) {
+			const { name, value } = splitLongOption(arg);
+			const flag = spec.flags.find((candidate) => candidate.name === name);
+			if (flag === undefined) {
+				return usageError(`unknown option for ${spec.name}: --${name}`);
+			}
+			if (flag.takesValue) {
+				if (value !== undefined) {
+					flags[flag.name] = value;
+					index += 1;
+				} else {
+					const next = argv[index + 1];
+					if (next === undefined) {
+						return usageError(
+							`--${flag.name} needs a value${flag.valueName ? ` (${flag.valueName})` : ""}`,
+						);
+					}
+					flags[flag.name] = next;
+					index += 2;
+				}
+			} else {
+				if (value !== undefined) {
+					return usageError(`option --${flag.name} does not take a value`);
+				}
+				flags[flag.name] = true;
+				index += 1;
+			}
+			continue;
+		}
+		if (arg.startsWith("-") && arg.length > 1) {
+			const flag = spec.flags.find(
+				(candidate) =>
+					candidate.short !== undefined && arg[1] === candidate.short,
+			);
+			if (flag === undefined) {
+				return usageError(`unknown option for ${spec.name}: ${arg}`);
+			}
+			if (!flag.takesValue) {
+				if (arg.length !== 2) {
+					return usageError(`unknown option for ${spec.name}: ${arg}`);
+				}
+				flags[flag.name] = true;
+				index += 1;
+			} else {
+				let value = arg.slice(2);
+				if (value.startsWith("=")) {
+					value = value.slice(1);
+				}
+				if (value.length > 0) {
+					flags[flag.name] = value;
+					index += 1;
+				} else {
+					const next = argv[index + 1];
+					if (next === undefined) {
+						return usageError(
+							`-${flag.short ?? flag.name} needs a value${flag.valueName ? ` (${flag.valueName})` : ""}`,
+						);
+					}
+					flags[flag.name] = next;
+					index += 2;
+				}
+			}
+			continue;
+		}
+		positionals.push(arg);
+		index += 1;
+	}
+
+	if (positionals.length < spec.minPositionals) {
+		const missing = spec.positionalNames.slice(positionals.length).join(" ");
+		return errorResult(
+			`${spec.name} needs ${missing} (try 'boxd-openbot ${spec.name} --help')`,
+			`Usage: ${spec.usage}`,
+		);
+	}
+	if (positionals.length > spec.maxPositionals) {
+		const extra = positionals[spec.maxPositionals] ?? "";
+		return usageError(`unexpected argument for ${spec.name}: ${extra}`);
+	}
+
+	return {
+		kind: "run",
+		command: spec,
+		args: { command: spec.name, positionals, flags },
+	};
+}
+
+export function flagString(args: ParsedArgs, name: string): string | undefined {
+	const value = args.flags[name];
+	return typeof value === "string" ? value : undefined;
+}
+
+export function flagBool(args: ParsedArgs, name: string): boolean {
+	const value = args.flags[name];
+	return value === true || value === "true";
+}

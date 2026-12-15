@@ -1,0 +1,91 @@
+import { flagBool, type ParsedArgs } from "../args.ts";
+import {
+	displayUrl,
+	errorMessage,
+	formatDeleteAfter,
+	machineSize,
+	machineToJson,
+} from "../openbot.ts";
+import {
+	type BoxdApi,
+	type CommandContext,
+	LABELS,
+	type MachineInfo,
+} from "../types.ts";
+
+export async function run(
+	ctx: CommandContext,
+	args: ParsedArgs,
+): Promise<number> {
+	const { out, err } = ctx.output;
+	const dry = (line: string) => out(`[dry-run] ${line}`);
+	const fail = (message: string): number => {
+		err(`boxd-openbot: ${message}`);
+		return 1;
+	};
+	const asJson = ctx.json || flagBool(args, "json");
+
+	if (args.positionals.length > 0) {
+		err(
+			`boxd-openbot: unexpected argument for list: ${args.positionals[0] ?? ""}`,
+		);
+		err("usage: boxd-openbot list");
+		return 2;
+	}
+
+	if (ctx.dryRun) {
+		dry(`boxd machine list --label app=${LABELS.app} --json`);
+		return 0;
+	}
+
+	let api: BoxdApi;
+	try {
+		api = await ctx.boxd();
+	} catch (error) {
+		return fail(errorMessage(error));
+	}
+
+	let machines: MachineInfo[];
+	try {
+		machines = await api.listMachines({ app: LABELS.app });
+	} catch (error) {
+		return fail(`boxd machine list failed: ${errorMessage(error)}`);
+	}
+
+	if (asJson) {
+		out(JSON.stringify(machines.map((machine) => machineToJson(machine))));
+		return 0;
+	}
+
+	if (machines.length === 0) {
+		out(`No machines labeled app=${LABELS.app}.`);
+		return 0;
+	}
+
+	const rows: string[][] = [
+		["NAME", "STATUS", "SIZE", "URL", "DELETE-AFTER"],
+		...machines.map((machine) => [
+			machine.name,
+			String(machine.status),
+			machineSize(machine),
+			displayUrl(machine.url),
+			formatDeleteAfter(machine),
+		]),
+	];
+	const widths: number[] = [];
+	for (const row of rows) {
+		row.forEach((cell, column) => {
+			widths[column] = Math.max(widths[column] ?? 0, cell.length);
+		});
+	}
+	for (const row of rows) {
+		const line = row
+			.map((cell, column) => {
+				const width = widths[column] ?? cell.length;
+				return column === row.length - 1 ? cell : cell.padEnd(width);
+			})
+			.join("  ");
+		out(line);
+	}
+	return 0;
+}
