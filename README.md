@@ -319,6 +319,23 @@ for d in .claude/skills .codex/skills .agents/skills; do
 done'
 ```
 
+The clone changes the machine's egress, which the machine's own boxd
+credential may not do. Give OpenBot a key that the machine only sees as a
+placeholder, once:
+
+```bash
+# On your computer: a key, stored as a secret bound to boxd.sh
+boxd auth keys create openbot-clone --expires-in-secs=86400   # copy the key
+boxd env set OPENBOT_BOXD_API_KEY --secret --domains boxd.sh,*.boxd.sh --scope private
+# (asks for the value in a terminal)
+
+# On the machine (ssh NAME.boxd): pass the placeholder and boxd's egress CA to OpenBot
+printf '[Service]\nEnvironment=OPENBOT_BOXD_API_KEY=%s\nEnvironment=NODE_EXTRA_CA_CERTS=/usr/local/share/ca-certificates/boxd-egress.crt\n' \
+  "$OPENBOT_BOXD_API_KEY" | sudo tee /etc/systemd/system/openbot.service.d/boxd-key.conf >/dev/null
+sudo chmod 600 /etc/systemd/system/openbot.service.d/boxd-key.conf
+sudo systemctl daemon-reload && sudo systemctl restart openbot
+```
+
 The agent pastes the claim into one shell command, so the claim stays in that
 agent's tool history, as with OpenBot's own "Install from a chat". It stops
 working after one use or 15 minutes.
