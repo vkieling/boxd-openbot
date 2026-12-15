@@ -9,6 +9,7 @@ import {
 } from "@boxd-sh/sdk";
 import {
 	createParams,
+	ensureInMachineHints,
 	isNotFound,
 	MachineNotFoundError,
 	notFound,
@@ -381,5 +382,35 @@ describe("FakeBoxd", () => {
 				"close",
 			],
 		);
+	});
+});
+
+describe("ensureInMachineHints", () => {
+	const files: Record<string, string> = {
+		"/etc/boxd/vm_id": "vm-123",
+		"/etc/boxd/vm_name": "kind-foam",
+	};
+	const read = (p: string) => files[p];
+
+	test("fills BOXD_VM_ID/NAME from /etc/boxd when missing", () => {
+		const env: NodeJS.ProcessEnv = {};
+		ensureInMachineHints(env, read);
+		assert.equal(env.BOXD_VM_ID, "vm-123");
+		assert.equal(env.BOXD_VM_NAME, "kind-foam");
+	});
+
+	test("leaves the environment alone with an API key or existing hints", () => {
+		const withKey: NodeJS.ProcessEnv = { BOXD_API_KEY: "k" };
+		ensureInMachineHints(withKey, read);
+		assert.equal(withKey.BOXD_VM_ID, undefined);
+		const withHint: NodeJS.ProcessEnv = { BOXD_VM_ID: "other" };
+		ensureInMachineHints(withHint, read);
+		assert.equal(withHint.BOXD_VM_ID, "other");
+	});
+
+	test("does nothing outside a boxd machine", () => {
+		const env: NodeJS.ProcessEnv = {};
+		ensureInMachineHints(env, () => undefined);
+		assert.deepEqual(env, {});
 	});
 });

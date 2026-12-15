@@ -1,5 +1,6 @@
 // Real BoxdApi implementation on top of @boxd-sh/sdk.
 
+import { readFileSync } from "node:fs";
 import {
 	Boxd,
 	type ExecParams,
@@ -20,6 +21,32 @@ import {
 	type MachineInfo,
 	SIZES,
 } from "./types.ts";
+
+/**
+ * The SDK signs in automatically inside a boxd machine, but only when it sees
+ * BOXD_VM_ID / BOXD_VM_NAME / BOXD_PROXY_ENDPOINT in the environment. Services
+ * and `sudo -u` shells (like OpenBot's user `openbot`) don't inherit them, so
+ * fill them in from /etc/boxd, which every boxd machine has.
+ */
+export function ensureInMachineHints(
+	env: NodeJS.ProcessEnv = process.env,
+	read: (path: string) => string | undefined = readTrimmed,
+): void {
+	if (env.BOXD_API_KEY || env.BOXD_TOKEN) return;
+	if (env.BOXD_VM_ID || env.BOXD_VM_NAME || env.BOXD_PROXY_ENDPOINT) return;
+	const id = read("/etc/boxd/vm_id");
+	const name = read("/etc/boxd/vm_name");
+	if (id) env.BOXD_VM_ID = id;
+	if (name) env.BOXD_VM_NAME = name;
+}
+
+function readTrimmed(path: string): string | undefined {
+	try {
+		return readFileSync(path, "utf8").trim() || undefined;
+	} catch {
+		return undefined;
+	}
+}
 
 export interface CreateBoxdApiOptions {
 	apiKey?: string;
@@ -176,6 +203,7 @@ async function execWithStdin(
 }
 
 export function createBoxdApi(opts: CreateBoxdApiOptions = {}): BoxdApi {
+	ensureInMachineHints();
 	const client = new Boxd(opts);
 
 	return {

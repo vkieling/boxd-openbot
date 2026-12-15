@@ -1,5 +1,12 @@
 import { type Machine, type MachineCreateParams as SdkCreateMachineParams } from "@boxd-sh/sdk";
 import { type BoxdApi, type CreateMachineParams, type MachineInfo } from "./types.ts";
+/**
+ * The SDK signs in automatically inside a boxd machine, but only when it sees
+ * BOXD_VM_ID / BOXD_VM_NAME / BOXD_PROXY_ENDPOINT in the environment. Services
+ * and `sudo -u` shells (like OpenBot's user `openbot`) don't inherit them, so
+ * fill them in from /etc/boxd, which every boxd machine has.
+ */
+export declare function ensureInMachineHints(env?: NodeJS.ProcessEnv, read?: (path: string) => string | undefined): void;
 export interface CreateBoxdApiOptions {
     apiKey?: string;
     token?: string;

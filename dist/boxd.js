@@ -1,6 +1,33 @@
 // Real BoxdApi implementation on top of @boxd-sh/sdk.
+import { readFileSync } from "node:fs";
 import { Boxd, NotFoundError, } from "@boxd-sh/sdk";
 import { SIZES, } from "./types.js";
+/**
+ * The SDK signs in automatically inside a boxd machine, but only when it sees
+ * BOXD_VM_ID / BOXD_VM_NAME / BOXD_PROXY_ENDPOINT in the environment. Services
+ * and `sudo -u` shells (like OpenBot's user `openbot`) don't inherit them, so
+ * fill them in from /etc/boxd, which every boxd machine has.
+ */
+export function ensureInMachineHints(env = process.env, read = readTrimmed) {
+    if (env.BOXD_API_KEY || env.BOXD_TOKEN)
+        return;
+    if (env.BOXD_VM_ID || env.BOXD_VM_NAME || env.BOXD_PROXY_ENDPOINT)
+        return;
+    const id = read("/etc/boxd/vm_id");
+    const name = read("/etc/boxd/vm_name");
+    if (id)
+        env.BOXD_VM_ID = id;
+    if (name)
+        env.BOXD_VM_NAME = name;
+}
+function readTrimmed(path) {
+    try {
+        return readFileSync(path, "utf8").trim() || undefined;
+    }
+    catch {
+        return undefined;
+    }
+}
 /** Thrown when a machine id or name does not resolve. Recognised by isNotFound. */
 export class MachineNotFoundError extends Error {
     machine;
@@ -124,6 +151,7 @@ async function execWithStdin(client, id, command, stdin, timeoutMs) {
     });
 }
 export function createBoxdApi(opts = {}) {
+    ensureInMachineHints();
     const client = new Boxd(opts);
     return {
         async createMachine(params) {
