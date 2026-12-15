@@ -654,7 +654,7 @@ test("doctor inside a machine lists failures with one-line fixes and supports --
 	assert.ok(slot);
 	assert.equal(slot.ok, false);
 	assert.match(slot.detail, /no free slot/);
-	assert.match(slot.fix, /free a machine slot/);
+	assert.match(slot.fix, /destroy an unused machine/);
 	const cli = parsedJson.checks.find((check) => check.name === "cli-version");
 	assert.ok(cli);
 	assert.equal(cli.ok, true);
