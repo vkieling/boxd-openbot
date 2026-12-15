@@ -10,6 +10,7 @@ import { run as runDestroy } from "./commands/destroy.js";
 import { run as runFork } from "./commands/fork.js";
 import { run as runList } from "./commands/list.js";
 import { run as runLogs } from "./commands/logs.js";
+import { run as runSignin } from "./commands/signin.js";
 import { run as runStatus } from "./commands/status.js";
 import { errorMessage } from "./openbot.js";
 const require = createRequire(import.meta.url);
@@ -19,6 +20,7 @@ const AUTH_MESSAGE = "not authenticated: set BOXD_API_KEY or BOXD_TOKEN. Create 
 const RUNNERS = {
     create: runCreate,
     fork: runFork,
+    signin: runSignin,
     bake: runBake,
     status: runStatus,
     list: runList,

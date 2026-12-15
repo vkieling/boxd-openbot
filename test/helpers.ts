@@ -1,6 +1,7 @@
 // Shared test helpers: a capturing CommandContext and a parser shortcut.
 
 import { type ParsedArgs, parseArgs } from "../src/args.ts";
+import { waitDeps } from "../src/openbot.ts";
 import type { BoxdApi, CommandContext } from "../src/types.ts";
 import type { FakeBoxd } from "./fake.ts";
 
@@ -91,4 +92,15 @@ export function methodNames(fake: FakeBoxd): string[] {
 
 export function allOutput(ctx: TestContext): string[] {
 	return [...ctx.out, ...ctx.err];
+}
+
+/** Make waitUntilReadyForClaim polling instant for command tests. */
+export async function withFastPolling<T>(fn: () => Promise<T>): Promise<T> {
+	const original = waitDeps.sleep;
+	waitDeps.sleep = async () => {};
+	try {
+		return await fn();
+	} finally {
+		waitDeps.sleep = original;
+	}
 }

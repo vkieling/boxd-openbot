@@ -7,14 +7,22 @@ import { run as runDestroy } from "../src/commands/destroy.ts";
 import { boxdOnlyEgress, deps, run as runFork } from "../src/commands/fork.ts";
 import { run as runList } from "../src/commands/list.ts";
 import { run as runLogs } from "../src/commands/logs.ts";
+import { run as runSignin } from "../src/commands/signin.ts";
 import { run as runStatus } from "../src/commands/status.ts";
 import {
 	OPENBOT_STATUS_COMMAND,
 	PROBE_OPENBOT_COMMAND,
+	RESTART_OPENBOT_COMMAND,
 } from "../src/openbot.ts";
 import { type ExecOutput, LABELS, type MachineInfo } from "../src/types.ts";
 import { FakeBoxd } from "./fake.ts";
-import { allOutput, makeContext, methodNames, parsed } from "./helpers.ts";
+import {
+	allOutput,
+	makeContext,
+	methodNames,
+	parsed,
+	withFastPolling,
+} from "./helpers.ts";
 
 const SIGNED_IN_STATUS = `OpenBot 0.89.0
 Account: user@example.com
@@ -26,6 +34,21 @@ Turns at the same time: at most 2
 const SIGNED_OUT_STATUS = `OpenBot 0.89.0
 Account: signed out. Sign in with: openbot login
 Server: boxd-kind-foam (online)
+`;
+
+const READY_STATUS = `OpenBot 0.89.0
+Account: signed out. Sign in with: openbot login
+Server: unconfigured
+`;
+
+const LOADING_STATUS = `OpenBot 0.89.0
+Account: loading
+Server: loading
+`;
+
+const ERROR_STATUS = `OpenBot 0.89.0
+Account: signed out. Sign in with: openbot login
+Server: boxd-kind-foam (error)
 `;
 
 function ok(stdout = ""): ExecOutput {
@@ -694,17 +717,33 @@ test("fork --reidentify isolates egress, resets the copy identity and signs it i
 	fake.calls.length = 0;
 	const observed: Array<{ id: string; command: string; stdin?: string }> = [];
 	let egressAtCleanup: string[] | undefined;
+	let copyStatusPolls = 0;
+	let loggedIn = false;
 	fake.onExec = (id: string, command: string, stdin?: string): ExecOutput => {
 		observed.push({ id, command, stdin });
 		if (command.includes("OPENBOT_REIDENTIFY")) {
 			egressAtCleanup = [...(fake.egressAllow.get(id) ?? [])];
 			return ok(SIGNED_OUT_STATUS);
 		}
+		if (command === RESTART_OPENBOT_COMMAND) {
+			return ok();
+		}
 		if (command.includes("login --claim")) {
+			loggedIn = true;
 			return ok("signed in\n");
 		}
 		if (command === OPENBOT_STATUS_COMMAND) {
-			return ok(SIGNED_IN_STATUS);
+			if (id === source.id || loggedIn) {
+				return ok(SIGNED_IN_STATUS);
+			}
+			copyStatusPolls += 1;
+			if (copyStatusPolls === 1) {
+				return ok(LOADING_STATUS);
+			}
+			if (copyStatusPolls === 2) {
+				return ok(ERROR_STATUS);
+			}
+			return ok(READY_STATUS);
 		}
 		return ok();
 	};
@@ -717,9 +756,18 @@ test("fork --reidentify isolates egress, resets the copy identity and signs it i
 		},
 	});
 
-	const code = await runFork(
-		ctx,
-		parsed("fork", "source-one", "new-one", "--reidentify", "--claim-env", "X"),
+	const code = await withFastPolling(() =>
+		runFork(
+			ctx,
+			parsed(
+				"fork",
+				"source-one",
+				"new-one",
+				"--reidentify",
+				"--claim-env",
+				"X",
+			),
+		),
 	);
 	assert.equal(code, 0);
 	const copy = [...fake.machines.values()].find(
@@ -744,7 +792,14 @@ test("fork --reidentify isolates egress, resets the copy identity and signs it i
 		"exec",
 		"exec",
 		"exec",
+		"exec",
+		"exec",
+		"exec",
+		"exec",
+		"exec",
+		"exec",
 	]);
+	assert.equal(copyStatusPolls, 5);
 	assert.deepEqual(fake.calls[0]?.args, ["source-one"]);
 	assert.deepEqual(fake.calls[1]?.args, [source.id]);
 	assert.deepEqual(fake.calls[2]?.args, [source.id, expectedBoxdOnly]);
@@ -795,7 +850,15 @@ test("fork --reidentify isolates egress, resets the copy identity and signs it i
 	assert.equal(script.includes("flight-check"), false);
 
 	assert.deepEqual(fake.calls[6]?.args, [copy.id, ["api.example.com"]]);
-	const loginCall = fake.calls[7];
+	assert.deepEqual(fake.calls[7]?.args, [copy.id, RESTART_OPENBOT_COMMAND, {}]);
+	for (let poll = 8; poll <= 12; poll += 1) {
+		assert.deepEqual(fake.calls[poll]?.args, [
+			copy.id,
+			OPENBOT_STATUS_COMMAND,
+			{},
+		]);
+	}
+	const loginCall = fake.calls[13];
 	assert.equal(loginCall?.args[0], copy.id);
 	assert.notEqual(loginCall?.args[0], source.id);
 	assert.equal(
@@ -805,8 +868,8 @@ test("fork --reidentify isolates egress, resets the copy identity and signs it i
 	const meta = loginCall?.args[2] as Record<string, unknown>;
 	assert.equal(meta.stdinLength, "claim_reid-1\n".length);
 	assert.equal("stdin" in meta, false);
-	assert.deepEqual(fake.calls[8]?.args, [copy.id, OPENBOT_STATUS_COMMAND, {}]);
-	assert.deepEqual(fake.calls[9]?.args, [
+	assert.deepEqual(fake.calls[14]?.args, [copy.id, OPENBOT_STATUS_COMMAND, {}]);
+	assert.deepEqual(fake.calls[15]?.args, [
 		source.id,
 		OPENBOT_STATUS_COMMAND,
 		{},
@@ -937,6 +1000,8 @@ test("fork --reidentify refuses without a claim and dry-run makes no calls", asy
 	assert.match(outText, /<redacted>/);
 	assert.equal(outText.includes("claim_reid-4"), false);
 	assert.match(outText, /timeout 60 openbot logout/);
+	assert.match(outText, /systemctl restart openbot/);
+	assert.match(outText, /wait until OpenBot is ready for a claim/);
 
 	const dryNoClaim = makeContext({ dryRun: true });
 	const dryNoClaimCode = await runFork(
@@ -987,6 +1052,386 @@ test("fork --reidentify failure after fork reports the copy and identity backup"
 			.map((call) => call.args[0]),
 		[copy.id],
 	);
+});
+
+test("fork --reidentify timeout keeps the copy and points to signin with a new claim", async () => {
+	const fake = new FakeBoxd();
+	const source = await seedMachine(fake, "source-one");
+	fake.onExec = (_id: string, command: string) => {
+		if (command.includes("OPENBOT_REIDENTIFY")) {
+			return ok(SIGNED_OUT_STATUS);
+		}
+		if (command === RESTART_OPENBOT_COMMAND) {
+			return ok();
+		}
+		if (command === OPENBOT_STATUS_COMMAND) {
+			return ok(LOADING_STATUS);
+		}
+		if (command.includes("login --claim")) {
+			throw new Error("login must not run before readiness");
+		}
+		return ok();
+	};
+	const ctx = makeContext({ fake, env: { X: "claim_reid_timeout" } });
+	const code = await withFastPolling(() =>
+		runFork(
+			ctx,
+			parsed(
+				"fork",
+				"source-one",
+				"new-one",
+				"--reidentify",
+				"--claim-env",
+				"X",
+			),
+		),
+	);
+	assert.equal(code, 1);
+	const copy = [...fake.machines.values()].find(
+		(machine) => machine.name === "new-one",
+	);
+	assert.ok(copy);
+	assert.equal(fake.machines.has(copy.id), true);
+	assert.equal(
+		methodNames(fake).filter((name) => name === "forkMachine").length,
+		1,
+	);
+	assert.equal(
+		fake.calls.some((call) => call.method === "deleteMachine"),
+		false,
+	);
+	assert.equal(
+		fake.calls.some(
+			(call) =>
+				call.method === "exec" &&
+				typeof call.args[1] === "string" &&
+				call.args[1].includes("login --claim"),
+		),
+		false,
+	);
+	// The source is not touched beyond its egress restore.
+	assert.equal(
+		fake.calls.some(
+			(call) => call.method === "exec" && call.args[0] === source.id,
+		),
+		false,
+	);
+	const errText = ctx.err.join("\n");
+	assert.match(errText, /did not become ready for a claim/);
+	assert.match(errText, /new-one .*exists with its old identity removed/);
+	assert.match(errText, /only the sign-in is missing/);
+	assert.match(errText, /Do not fork again\. Get a NEW claim/);
+	assert.match(errText, /boxd-openbot signin new-one --claim-file PATH/);
+	assert.equal(allOutput(ctx).join("\n").includes("claim_reid_timeout"), false);
+	assert.equal(
+		JSON.stringify(fake.calls).includes("claim_reid_timeout"),
+		false,
+	);
+});
+
+test("fork --reidentify claim login failure keeps the copy and points to signin", async () => {
+	const fake = new FakeBoxd();
+	const source = await seedMachine(fake, "source-one");
+	let loginSeen = false;
+	fake.onExec = (_id: string, command: string) => {
+		if (command.includes("OPENBOT_REIDENTIFY")) {
+			return ok(SIGNED_OUT_STATUS);
+		}
+		if (command === RESTART_OPENBOT_COMMAND) {
+			return ok();
+		}
+		if (command === OPENBOT_STATUS_COMMAND) {
+			return ok(READY_STATUS);
+		}
+		if (command.includes("login --claim")) {
+			loginSeen = true;
+			return {
+				stdout: "login refused\n",
+				stderr: "server_claim_invalid\n",
+				exitCode: 1,
+			};
+		}
+		return ok();
+	};
+	const ctx = makeContext({ fake, env: { X: "claim_reid_login_bad" } });
+	const code = await withFastPolling(() =>
+		runFork(
+			ctx,
+			parsed(
+				"fork",
+				"source-one",
+				"new-one",
+				"--reidentify",
+				"--claim-env",
+				"X",
+			),
+		),
+	);
+	assert.equal(code, 1);
+	assert.equal(loginSeen, true);
+	const copy = [...fake.machines.values()].find(
+		(machine) => machine.name === "new-one",
+	);
+	assert.ok(copy);
+	assert.equal(fake.machines.has(copy.id), true);
+	assert.equal(
+		methodNames(fake).filter((name) => name === "forkMachine").length,
+		1,
+	);
+	assert.equal(
+		fake.calls.some((call) => call.method === "deleteMachine"),
+		false,
+	);
+	assert.equal(
+		fake.calls.some(
+			(call) => call.method === "exec" && call.args[0] === source.id,
+		),
+		false,
+	);
+	const errText = ctx.err.join("\n");
+	assert.match(errText, /OpenBot claim sign-in failed on new-one/);
+	assert.match(errText, /new-one .*exists with its old identity removed/);
+	assert.match(errText, /only the sign-in is missing/);
+	assert.match(errText, /Do not fork again\. Get a NEW claim/);
+	assert.match(errText, /boxd-openbot signin new-one --claim-file PATH/);
+	assert.match(errText, /boxd-openbot signin new-one --claim-env VAR/);
+	assert.equal(
+		allOutput(ctx).join("\n").includes("claim_reid_login_bad"),
+		false,
+	);
+	assert.equal(
+		JSON.stringify(fake.calls).includes("claim_reid_login_bad"),
+		false,
+	);
+});
+
+test("signin refuses an already signed-in server and does not log it out", async () => {
+	const fake = new FakeBoxd();
+	const machine = await seedMachine(fake, "demo-openbot");
+	fake.onExec = () => ok(SIGNED_IN_STATUS);
+	const ctx = makeContext({ fake, env: { X: "claim_signin_already" } });
+
+	const code = await runSignin(
+		ctx,
+		parsed("signin", "demo-openbot", "--claim-env", "X"),
+	);
+	assert.equal(code, 1);
+	assert.deepEqual(methodNames(fake), ["getMachine", "exec"]);
+	assert.deepEqual(fake.calls[1]?.args, [
+		machine.id,
+		OPENBOT_STATUS_COMMAND,
+		{},
+	]);
+	const errText = ctx.err.join("\n");
+	assert.match(errText, /already signed in to OpenBot/);
+	assert.match(errText, /sudo openbot logout/);
+	assert.match(errText, /not done automatically/i);
+	assert.equal(
+		fake.calls.some(
+			(call) =>
+				call.method === "exec" &&
+				typeof call.args[1] === "string" &&
+				call.args[1].includes("login --claim"),
+		),
+		false,
+	);
+	assert.equal(
+		allOutput(ctx).join("\n").includes("claim_signin_already"),
+		false,
+	);
+});
+
+test("signin waits for 3 ready polls, sends the claim only on stdin and verifies", async () => {
+	const fake = new FakeBoxd();
+	const machine = await seedMachine(fake, "demo-openbot");
+	const observed: Array<{ id: string; command: string; stdin?: string }> = [];
+	let statusPolls = 0;
+	let loggedIn = false;
+	let statusPollsBeforeLogin = -1;
+	fake.onExec = (id: string, command: string, stdin?: string): ExecOutput => {
+		observed.push({ id, command, stdin });
+		if (command.includes("login --claim")) {
+			loggedIn = true;
+			statusPollsBeforeLogin = statusPolls;
+			return {
+				stdout: `saw ${stdin ?? ""}\n`,
+				stderr: `note ${stdin ?? ""}\n`,
+				exitCode: 0,
+			};
+		}
+		if (command === OPENBOT_STATUS_COMMAND) {
+			if (loggedIn) {
+				return ok(SIGNED_IN_STATUS);
+			}
+			statusPolls += 1;
+			if (statusPolls === 1) {
+				return ok(LOADING_STATUS);
+			}
+			if (statusPolls === 2) {
+				return ok(ERROR_STATUS);
+			}
+			return ok(READY_STATUS);
+		}
+		return ok();
+	};
+	const ctx = makeContext({ fake, env: { X: "claim_signin_ok" } });
+
+	const code = await withFastPolling(() =>
+		runSignin(ctx, parsed("signin", "demo-openbot", "--claim-env", "X")),
+	);
+	assert.equal(code, 0);
+	// Initial status check (loading) + error + three consecutive ready polls.
+	assert.equal(statusPollsBeforeLogin, 5);
+	assert.equal(statusPolls, 5);
+	const login = observed.find((entry) =>
+		entry.command.includes("login --claim"),
+	);
+	assert.ok(login);
+	assert.equal(login.id, machine.id);
+	assert.equal(
+		login.command,
+		"sudo -u openbot -H openbot login --claim --name demo-openbot",
+	);
+	assert.equal(login.stdin, "claim_signin_ok\n");
+	const loginIndex = observed.indexOf(login);
+	assert.equal(
+		observed
+			.slice(0, loginIndex)
+			.filter((entry) => entry.command === OPENBOT_STATUS_COMMAND).length,
+		5,
+	);
+	assert.equal(
+		observed
+			.slice(loginIndex + 1)
+			.filter((entry) => entry.command === OPENBOT_STATUS_COMMAND).length,
+		1,
+	);
+	for (const entry of observed) {
+		if (entry !== login) {
+			assert.equal(entry.stdin, undefined);
+		}
+		assert.equal(entry.command.includes("claim_signin_ok"), false);
+	}
+	const loginCall = fake.calls.find(
+		(call) =>
+			call.method === "exec" &&
+			typeof call.args[1] === "string" &&
+			(call.args[1] as string).includes("login --claim"),
+	);
+	assert.ok(loginCall);
+	const meta = loginCall.args[2] as Record<string, unknown>;
+	assert.equal(meta.stdinLength, "claim_signin_ok\n".length);
+	assert.equal("stdin" in meta, false);
+	assert.equal(methodNames(fake).includes("deleteMachine"), false);
+	assert.equal(methodNames(fake).includes("forkMachine"), false);
+	assert.equal(allOutput(ctx).join("\n").includes("claim_signin_ok"), false);
+	assert.equal(JSON.stringify(fake.calls).includes("claim_signin_ok"), false);
+	assert.match(allOutput(ctx).join("\n"), /<redacted>/);
+	const outText = ctx.out.join("\n");
+	assert.match(
+		outText,
+		/OpenBot on demo-openbot is signed in with the claim\./,
+	);
+	assert.match(outText, /server list as 'demo-openbot'/);
+});
+
+test("signin timeout sends no claim and points to signin with a new claim", async () => {
+	const fake = new FakeBoxd();
+	await seedMachine(fake, "demo-openbot");
+	fake.onExec = (_id: string, command: string) =>
+		command === OPENBOT_STATUS_COMMAND ? ok(LOADING_STATUS) : ok();
+	const ctx = makeContext({ fake, env: { X: "claim_signin_timeout" } });
+
+	const code = await withFastPolling(() =>
+		runSignin(ctx, parsed("signin", "demo-openbot", "--claim-env", "X")),
+	);
+	assert.equal(code, 1);
+	assert.equal(
+		fake.calls.some(
+			(call) =>
+				call.method === "exec" &&
+				typeof call.args[1] === "string" &&
+				call.args[1].includes("login --claim"),
+		),
+		false,
+	);
+	assert.equal(methodNames(fake).includes("deleteMachine"), false);
+	assert.equal(methodNames(fake).includes("forkMachine"), false);
+	const errText = ctx.err.join("\n");
+	assert.match(errText, /did not become ready for a claim/);
+	assert.match(errText, /No claim was sent\./);
+	assert.match(errText, /NEW claim/);
+	assert.match(errText, /boxd-openbot signin demo-openbot --claim-file PATH/);
+	assert.equal(
+		allOutput(ctx).join("\n").includes("claim_signin_timeout"),
+		false,
+	);
+});
+
+test("signin dry-run makes no boxd calls and redacts the claim", async () => {
+	const ctx = makeContext({ dryRun: true, env: { X: "claim_signin_dry" } });
+	const code = await runSignin(
+		ctx,
+		parsed("signin", "demo-openbot", "--claim-env", "X", "--dry-run"),
+	);
+	assert.equal(code, 0);
+	assert.equal(ctx.boxdCalls, 0);
+	const outText = ctx.out.join("\n");
+	assert.match(outText, /\[dry-run\] boxd machine get demo-openbot --json/);
+	assert.match(
+		outText,
+		/boxd machine exec demo-openbot -- 'sudo openbot status'/,
+	);
+	assert.match(outText, /wait until OpenBot is ready for a claim/);
+	assert.match(outText, /<redacted>/);
+	assert.match(
+		outText,
+		/boxd machine exec demo-openbot -- 'sudo -u openbot -H openbot login --claim --name demo-openbot'/,
+	);
+	assert.equal(outText.includes("claim_signin_dry"), false);
+
+	const noClaimCtx = makeContext({ dryRun: true });
+	const noClaimCode = await runSignin(
+		noClaimCtx,
+		parsed("signin", "demo-openbot", "--dry-run"),
+	);
+	assert.equal(noClaimCode, 1);
+	assert.equal(noClaimCtx.boxdCalls, 0);
+	assert.match(noClaimCtx.err.join("\n"), /signin requires a claim/);
+});
+
+test("signin omits --name for an invalid server name and says how to rename", async () => {
+	const fake = new FakeBoxd();
+	const machine = await seedMachine(fake, "short");
+	let loggedIn = false;
+	fake.onExec = (_id: string, command: string): ExecOutput => {
+		if (command.includes("login --claim")) {
+			loggedIn = true;
+			return ok("signed in\n");
+		}
+		if (command === OPENBOT_STATUS_COMMAND) {
+			return ok(loggedIn ? SIGNED_IN_STATUS : READY_STATUS);
+		}
+		return ok();
+	};
+	const ctx = makeContext({ fake, env: { X: "claim_signin_short" } });
+	const code = await withFastPolling(() =>
+		runSignin(ctx, parsed("signin", "short", "--claim-env", "X")),
+	);
+	assert.equal(code, 0);
+	assert.equal(machine.name, "short");
+	const loginCall = fake.calls.find(
+		(call) =>
+			call.method === "exec" &&
+			typeof call.args[1] === "string" &&
+			(call.args[1] as string).includes("login --claim"),
+	);
+	assert.ok(loginCall);
+	assert.equal(loginCall.args[0], machine.id);
+	assert.equal(loginCall.args[1], "sudo -u openbot -H openbot login --claim");
+	const outText = ctx.out.join("\n");
+	assert.match(outText, /server list as 'OpenBot'/);
+	assert.match(outText, /rename later with: sudo openbot name <name>/);
 });
 
 test("bake warns when signed in and saves the snapshot", async () => {
@@ -1387,11 +1832,24 @@ test("args parser handles globals, aliases, help and errors", () => {
 		assert.match(forkHelp.text, /--force/);
 	}
 
+	const signinHelp = parseArgs(["signin", "--help"]);
+	assert.equal(signinHelp.kind, "help");
+	if (signinHelp.kind === "help") {
+		assert.match(
+			signinHelp.text,
+			/^Usage: boxd-openbot signin NAME \[--claim-file PATH \| --claim-env VAR\] \[--dry-run\]/,
+		);
+		assert.match(signinHelp.text, /--claim-file PATH/);
+		assert.match(signinHelp.text, /--claim-env VAR/);
+	}
+
 	const mainHelp = parseArgs(["--help"]);
 	assert.equal(mainHelp.kind, "help");
 	if (mainHelp.kind === "help") {
 		assert.match(mainHelp.text, /fork SRC NEW/);
 		assert.match(mainHelp.text, /fork options:/);
+		assert.match(mainHelp.text, /signin NAME/);
+		assert.match(mainHelp.text, /signin options:/);
 		assert.match(mainHelp.text, /--force/);
 	}
 

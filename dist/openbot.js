@@ -12,6 +12,84 @@ const DISPLAY_SIZE_RE = /^\d+x\d+$/;
 export const PROBE_OPENBOT_COMMAND = "command -v openbot >/dev/null 2>&1 && echo yes || echo no";
 /** Command run inside the VM to verify the installation. */
 export const OPENBOT_STATUS_COMMAND = "sudo openbot status";
+/** Restart OpenBot with its current (restored) network egress. */
+export const RESTART_OPENBOT_COMMAND = "sudo systemctl restart openbot";
+/**
+ * True when `openbot status` explicitly shows the server is signed out and
+ * unconfigured, with no loading/error state in those lines. OpenBot's account
+ * connection is still settling while either line says loading or error, and a
+ * one-time claim sent then is refused.
+ */
+export function isReadyForClaimOutput(stdout) {
+    let account;
+    let server;
+    for (const rawLine of stdout.split(/\r?\n/)) {
+        const line = rawLine.trim();
+        if (!line) {
+            continue;
+        }
+        const accountMatch = /^Account:\s*(.*)$/i.exec(line);
+        if (accountMatch) {
+            account = (accountMatch[1] ?? "").trim();
+            continue;
+        }
+        const serverMatch = /^Server:\s*(.*)$/i.exec(line);
+        if (serverMatch) {
+            server = (serverMatch[1] ?? "").trim();
+        }
+    }
+    if (account === undefined || server === undefined) {
+        return false;
+    }
+    if (/loading|error/i.test(account) || /loading|error/i.test(server)) {
+        return false;
+    }
+    return /^signed\s+out\b/i.test(account) && /^unconfigured\b/i.test(server);
+}
+/** Mutable default sleep so tests can make polling instant. */
+export const waitDeps = {
+    sleep: (ms) => new Promise((resolve) => {
+        setTimeout(resolve, ms);
+    }),
+};
+/**
+ * Poll `sudo openbot status` on a machine until it shows signed out and
+ * unconfigured for `stableCount` consecutive polls, or `timeoutMs` elapses.
+ * Returns true when the server is ready for a one-time claim.
+ */
+export async function waitUntilReadyForClaim(api, id, options = {}) {
+    const timeoutMs = Math.max(0, options.timeoutMs ?? 90_000);
+    const intervalMs = Math.max(1, options.intervalMs ?? 2_000);
+    const stableCount = Math.max(1, Math.floor(options.stableCount ?? 3));
+    const sleep = options.sleep ?? waitDeps.sleep;
+    const started = Date.now();
+    let slept = 0;
+    let stable = 0;
+    for (;;) {
+        let ready = false;
+        try {
+            const result = await api.exec(id, OPENBOT_STATUS_COMMAND);
+            ready = result.exitCode === 0 && isReadyForClaimOutput(result.stdout);
+        }
+        catch {
+            ready = false;
+        }
+        if (ready) {
+            stable += 1;
+            if (stable >= stableCount) {
+                return true;
+            }
+        }
+        else {
+            stable = 0;
+        }
+        if (Date.now() - started >= timeoutMs || slept >= timeoutMs) {
+            return false;
+        }
+        await sleep(intervalMs);
+        slept += intervalMs;
+    }
+}
 /**
  * OpenBot server names are 6 to 32 characters, start and end alphanumeric,
  * and contain only letters, digits, '.', '_' or '-'.

@@ -11,6 +11,7 @@ import { run as runDestroy } from "./commands/destroy.ts";
 import { run as runFork } from "./commands/fork.ts";
 import { run as runList } from "./commands/list.ts";
 import { run as runLogs } from "./commands/logs.ts";
+import { run as runSignin } from "./commands/signin.ts";
 import { run as runStatus } from "./commands/status.ts";
 import { errorMessage } from "./openbot.ts";
 import type { BoxdApi, CommandContext, Output } from "./types.ts";
@@ -31,6 +32,7 @@ const RUNNERS: Record<
 > = {
 	create: runCreate,
 	fork: runFork,
+	signin: runSignin,
 	bake: runBake,
 	status: runStatus,
 	list: runList,

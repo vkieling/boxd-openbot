@@ -2,13 +2,21 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { run as runCreate } from "../src/commands/create.ts";
 import { run as runFork } from "../src/commands/fork.ts";
+import { run as runSignin } from "../src/commands/signin.ts";
 import {
 	OPENBOT_STATUS_COMMAND,
 	PROBE_OPENBOT_COMMAND,
+	RESTART_OPENBOT_COMMAND,
 } from "../src/openbot.ts";
 import { type ExecOutput, LABELS, type MachineInfo } from "../src/types.ts";
 import { FakeBoxd } from "./fake.ts";
-import { allOutput, makeContext, methodNames, parsed } from "./helpers.ts";
+import {
+	allOutput,
+	makeContext,
+	methodNames,
+	parsed,
+	withFastPolling,
+} from "./helpers.ts";
 
 const SECRET = "CLAIM_SUPER_SECRET_123";
 const STATUS_SIGNED_IN = `OpenBot 0.89.0
@@ -18,6 +26,18 @@ Server: boxd-kind-foam (online)
 const STATUS_SIGNED_OUT = `OpenBot 0.89.0
 Account: signed out. Sign in with: openbot login
 Server: boxd-kind-foam (online)
+`;
+const STATUS_READY = `OpenBot 0.89.0
+Account: signed out. Sign in with: openbot login
+Server: unconfigured
+`;
+const STATUS_LOADING = `OpenBot 0.89.0
+Account: loading
+Server: loading
+`;
+const STATUS_ERROR = `OpenBot 0.89.0
+Account: signed out. Sign in with: openbot login
+Server: boxd-kind-foam (error)
 `;
 
 async function seedMachine(fake: FakeBoxd, name: string): Promise<MachineInfo> {
@@ -477,12 +497,18 @@ test("fork --reidentify sends the claim only on stdin to the copy's id", async (
 	const fake = new FakeBoxd();
 	const source = await seedMachine(fake, "source-one");
 	const observed: Array<{ id: string; command: string; stdin?: string }> = [];
+	let copyPolls = 0;
+	let loggedIn = false;
 	fake.onExec = (id: string, command: string, stdin?: string): ExecOutput => {
 		observed.push({ id, command, stdin });
 		if (command.includes("OPENBOT_REIDENTIFY")) {
 			return ok(STATUS_SIGNED_OUT);
 		}
+		if (command === RESTART_OPENBOT_COMMAND) {
+			return ok();
+		}
 		if (command.includes("login --claim")) {
+			loggedIn = true;
 			return {
 				stdout: `saw ${stdin ?? ""}`,
 				stderr: `note ${stdin ?? ""}`,
@@ -490,16 +516,36 @@ test("fork --reidentify sends the claim only on stdin to the copy's id", async (
 			};
 		}
 		if (command === OPENBOT_STATUS_COMMAND) {
-			return ok(STATUS_SIGNED_IN);
+			if (id === source.id || loggedIn) {
+				return ok(STATUS_SIGNED_IN);
+			}
+			copyPolls += 1;
+			if (copyPolls === 1) {
+				return ok(STATUS_LOADING);
+			}
+			if (copyPolls === 2) {
+				return ok(STATUS_ERROR);
+			}
+			return ok(STATUS_READY);
 		}
 		return ok();
 	};
 	const ctx = makeContext({ fake, env: { X: SECRET } });
 
-	const code = await runFork(
-		ctx,
-		parsed("fork", "source-one", "new-one", "--reidentify", "--claim-env", "X"),
+	const code = await withFastPolling(() =>
+		runFork(
+			ctx,
+			parsed(
+				"fork",
+				"source-one",
+				"new-one",
+				"--reidentify",
+				"--claim-env",
+				"X",
+			),
+		),
 	);
+	assert.equal(copyPolls, 5);
 	assert.equal(code, 0);
 	const copy = [...fake.machines.values()].find(
 		(machine) => machine.name === "new-one",
@@ -581,4 +627,73 @@ test("fork --reidentify dry-run with --claim-file redacts the value", async () =
 	assertNoSecret(allOutput(ctx));
 	assert.match(ctx.out.join("\n"), /<redacted>/);
 	assert.match(ctx.out.join("\n"), /login --claim --name b-openbot/);
+});
+
+test("signin with --claim-file sends the claim only on stdin and redacts output", async () => {
+	const fake = new FakeBoxd();
+	const machine = await seedMachine(fake, "demo-openbot");
+	const observed: Array<{ id: string; command: string; stdin?: string }> = [];
+	let readyPolls = 0;
+	let loggedIn = false;
+	fake.onExec = (id: string, command: string, stdin?: string): ExecOutput => {
+		observed.push({ id, command, stdin });
+		if (command.includes("login --claim")) {
+			loggedIn = true;
+			return {
+				stdout: `saw ${stdin ?? ""}`,
+				stderr: `note ${stdin ?? ""}`,
+				exitCode: 0,
+			};
+		}
+		if (command === OPENBOT_STATUS_COMMAND) {
+			if (loggedIn) {
+				return ok(STATUS_SIGNED_IN);
+			}
+			readyPolls += 1;
+			return ok(readyPolls === 1 ? STATUS_LOADING : STATUS_READY);
+		}
+		return ok();
+	};
+	const ctx = makeContext({
+		fake,
+		files: { "claim.txt": `  ${SECRET}  \nsecond line\n` },
+	});
+
+	const code = await withFastPolling(() =>
+		runSignin(
+			ctx,
+			parsed("signin", "demo-openbot", "--claim-file", "claim.txt"),
+		),
+	);
+	assert.equal(code, 0);
+	assertNoSecret(allOutput(ctx));
+	assertNoSecret(fake.calls.map((call) => JSON.stringify(call.args)));
+	assert.match(allOutput(ctx).join("\n"), /<redacted>/);
+	const login = observed.find((entry) =>
+		entry.command.includes("login --claim"),
+	);
+	assert.ok(login);
+	assert.equal(login.id, machine.id);
+	assert.equal(
+		login.command,
+		"sudo -u openbot -H openbot login --claim --name demo-openbot",
+	);
+	assert.equal(login.stdin, `${SECRET}\n`);
+	const loginCall = fake.calls.find(
+		(call) =>
+			call.method === "exec" &&
+			typeof call.args[1] === "string" &&
+			(call.args[1] as string).includes("login --claim"),
+	);
+	assert.ok(loginCall);
+	assert.equal(loginCall.args[0], machine.id);
+	const meta = loginCall.args[2] as Record<string, unknown>;
+	assert.equal(meta.stdinLength, `${SECRET}\n`.length);
+	assert.equal("stdin" in meta, false);
+	for (const entry of observed) {
+		assert.equal(entry.command.includes(SECRET), false);
+		if (entry !== login) {
+			assert.equal(entry.stdin, undefined);
+		}
+	}
 });

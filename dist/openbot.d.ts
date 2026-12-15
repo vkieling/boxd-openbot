@@ -1,8 +1,33 @@
-import { type CommandContext, type MachineInfo } from "./types.ts";
+import { type BoxdApi, type CommandContext, type MachineInfo } from "./types.ts";
 /** Command run inside the VM to check whether `openbot` is on PATH. */
 export declare const PROBE_OPENBOT_COMMAND = "command -v openbot >/dev/null 2>&1 && echo yes || echo no";
 /** Command run inside the VM to verify the installation. */
 export declare const OPENBOT_STATUS_COMMAND = "sudo openbot status";
+/** Restart OpenBot with its current (restored) network egress. */
+export declare const RESTART_OPENBOT_COMMAND = "sudo systemctl restart openbot";
+/**
+ * True when `openbot status` explicitly shows the server is signed out and
+ * unconfigured, with no loading/error state in those lines. OpenBot's account
+ * connection is still settling while either line says loading or error, and a
+ * one-time claim sent then is refused.
+ */
+export declare function isReadyForClaimOutput(stdout: string): boolean;
+export interface WaitUntilReadyForClaimOptions {
+    timeoutMs?: number;
+    intervalMs?: number;
+    stableCount?: number;
+    sleep?: (ms: number) => Promise<void>;
+}
+/** Mutable default sleep so tests can make polling instant. */
+export declare const waitDeps: {
+    sleep: (ms: number) => Promise<void>;
+};
+/**
+ * Poll `sudo openbot status` on a machine until it shows signed out and
+ * unconfigured for `stableCount` consecutive polls, or `timeoutMs` elapses.
+ * Returns true when the server is ready for a one-time claim.
+ */
+export declare function waitUntilReadyForClaim(api: BoxdApi, id: string, options?: WaitUntilReadyForClaimOptions): Promise<boolean>;
 /**
  * OpenBot server names are 6 to 32 characters, start and end alphanumeric,
  * and contain only letters, digits, '.', '_' or '-'.

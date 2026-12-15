@@ -4,15 +4,38 @@ import {
 	detectUnitsCommand,
 	formatSize,
 	installCommand,
+	isReadyForClaimOutput,
 	isValidServerName,
 	machineToJson,
+	OPENBOT_STATUS_COMMAND,
 	parseDuration,
 	parseStatus,
 	readClaim,
 	redact,
+	waitUntilReadyForClaim,
 } from "../src/openbot.ts";
 import { LABELS, type MachineInfo, OPENBOT_INSTALL_URL } from "../src/types.ts";
+import { FakeBoxd } from "./fake.ts";
 import { makeContext } from "./helpers.ts";
+
+const LOADING_STATUS = `OpenBot 0.89.0
+Account: loading
+Server: loading
+`;
+
+const ERROR_STATUS = `OpenBot 0.89.0
+Account: signed out. Sign in with: openbot login
+Server: boxd-kind-foam (error)
+`;
+
+const READY_STATUS = `OpenBot 0.89.0
+Account: signed out. Sign in with: openbot login
+Server: unconfigured
+`;
+
+function statusResult(stdout: string) {
+	return { stdout, stderr: "", exitCode: 0 };
+}
 
 test("isValidServerName enforces OpenBot's 6-32 character rules", () => {
 	assert.equal(isValidServerName("abcdef"), true);
@@ -128,6 +151,133 @@ Server: unconfigured
 	assert.equal(versionLine.version, "1.2.3");
 	assert.equal(versionLine.account, "a@b.co");
 	assert.equal(versionLine.signedIn, true);
+});
+
+test("parseStatus treats loading/error lines as signed out, not signed in", () => {
+	assert.equal(parseStatus(LOADING_STATUS).signedIn, false);
+	const errored = parseStatus(ERROR_STATUS);
+	assert.equal(errored.signedIn, false);
+	assert.equal(errored.server, "boxd-kind-foam (error)");
+	assert.equal(parseStatus(READY_STATUS).signedIn, false);
+});
+
+test("isReadyForClaimOutput requires signed out and unconfigured without loading/error", () => {
+	assert.equal(isReadyForClaimOutput(READY_STATUS), true);
+	assert.equal(
+		isReadyForClaimOutput(`OpenBot 0.89.0
+Account: signed out
+Server: unconfigured
+`),
+		true,
+	);
+	assert.equal(isReadyForClaimOutput(LOADING_STATUS), false);
+	assert.equal(isReadyForClaimOutput(ERROR_STATUS), false);
+	assert.equal(
+		isReadyForClaimOutput(`Account: signed out (loading)
+Server: unconfigured
+`),
+		false,
+	);
+	assert.equal(
+		isReadyForClaimOutput(`Account: signed out
+Server: unconfigured error
+`),
+		false,
+	);
+	assert.equal(
+		isReadyForClaimOutput(`Account: signed out
+Server: boxd-kind-foam (online)
+`),
+		false,
+	);
+	assert.equal(isReadyForClaimOutput(""), false);
+});
+
+test("waitUntilReadyForClaim needs 3 consecutive ready polls and resets on non-ready", async () => {
+	const fake = new FakeBoxd();
+	const machine = await fake.createMachine({
+		name: "demo-openbot",
+		labels: { ...LABELS },
+	});
+	const sequence = [
+		LOADING_STATUS,
+		ERROR_STATUS,
+		READY_STATUS,
+		READY_STATUS,
+		READY_STATUS,
+	];
+	let index = 0;
+	let execCalls = 0;
+	fake.onExec = (_id: string, command: string) => {
+		assert.equal(command, OPENBOT_STATUS_COMMAND);
+		execCalls += 1;
+		const next = sequence[index] ?? READY_STATUS;
+		index += 1;
+		return statusResult(next);
+	};
+	const sleeps: number[] = [];
+	const ready = await waitUntilReadyForClaim(fake, machine.id, {
+		timeoutMs: 10_000,
+		intervalMs: 2_000,
+		stableCount: 3,
+		sleep: async (ms) => {
+			sleeps.push(ms);
+		},
+	});
+	assert.equal(ready, true);
+	assert.equal(execCalls, 5);
+	assert.deepEqual(sleeps, [2_000, 2_000, 2_000, 2_000]);
+
+	const fakeReset = new FakeBoxd();
+	const machineReset = await fakeReset.createMachine({
+		name: "demo-reset",
+		labels: { ...LABELS },
+	});
+	const resetSequence = [
+		READY_STATUS,
+		READY_STATUS,
+		ERROR_STATUS,
+		READY_STATUS,
+		READY_STATUS,
+		READY_STATUS,
+	];
+	let resetIndex = 0;
+	let resetCalls = 0;
+	fakeReset.onExec = () => {
+		resetCalls += 1;
+		const next = resetSequence[resetIndex] ?? READY_STATUS;
+		resetIndex += 1;
+		return statusResult(next);
+	};
+	const resetReady = await waitUntilReadyForClaim(fakeReset, machineReset.id, {
+		timeoutMs: 10_000,
+		intervalMs: 10,
+		stableCount: 3,
+		sleep: async () => {},
+	});
+	assert.equal(resetReady, true);
+	assert.equal(resetCalls, 6);
+});
+
+test("waitUntilReadyForClaim returns false on timeout", async () => {
+	const fake = new FakeBoxd();
+	const machine = await fake.createMachine({
+		name: "demo-timeout",
+		labels: { ...LABELS },
+	});
+	let execCalls = 0;
+	fake.onExec = () => {
+		execCalls += 1;
+		return statusResult(LOADING_STATUS);
+	};
+	const ready = await waitUntilReadyForClaim(fake, machine.id, {
+		timeoutMs: 35,
+		intervalMs: 10,
+		stableCount: 3,
+		sleep: async () => {},
+	});
+	assert.equal(ready, false);
+	assert.ok(execCalls >= 3);
 });
 
 test("detectUnitsCommand finds openbot units and defaults to openbot.service", () => {

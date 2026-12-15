@@ -9,6 +9,7 @@ import {
 	type OpenbotStatus,
 	parseDuration,
 	parseStatus,
+	RESTART_OPENBOT_COMMAND,
 	readClaim,
 	redact,
 } from "../openbot.ts";
@@ -19,6 +20,7 @@ import {
 	LABELS,
 	type MachineInfo,
 } from "../types.ts";
+import { signInWithClaim } from "./signin.ts";
 
 /** Injectable environment hooks for tests. */
 export const deps = {
@@ -312,6 +314,12 @@ export async function run(
 				`boxd machine egress set ${newName} prev    # restore the source's original allowlist on the copy`,
 			);
 			dry(
+				`boxd machine exec ${newName} -- '${RESTART_OPENBOT_COMMAND}'    # restart OpenBot fresh with internet`,
+			);
+			dry(
+				`# wait until OpenBot is ready for a claim: poll ${OPENBOT_STATUS_COMMAND} every 2 s up to 90 s until Account: signed out and Server: unconfigured on 3 consecutive polls`,
+			);
+			dry(
 				`printf '%s\\n' '<redacted>' | boxd machine exec ${newName} -- '${claimLoginCommand}'`,
 			);
 			dry(
@@ -383,6 +391,20 @@ export async function run(
 			err(
 				`  The source ${src} was left untouched beyond restoring its egress allowlist.`,
 			);
+			return 1;
+		};
+		const failSignInMissing = (
+			machine: MachineInfo,
+			message: string,
+		): number => {
+			err(`boxd-openbot: ${redact(message, claim)}`);
+			err(
+				`  The copy ${newName} (${machine.id}) exists with its old identity removed; only the sign-in is missing.`,
+			);
+			err("  Do not fork again. Get a NEW claim and run:");
+			err(`    boxd-openbot signin ${newName} --claim-file PATH`);
+			err(`    boxd-openbot signin ${newName} --claim-env VAR`);
+			err(`  Its copied identity files are backed up at ${identityBackup}.`);
 			return 1;
 		};
 
@@ -496,50 +518,34 @@ export async function run(
 			);
 		}
 
-		step(`Signing ${newName} in with the claim`);
-		let loginResult: ExecOutput;
+		step(`Restarting OpenBot on ${newName} with internet`);
+		let restartResult: ExecOutput;
 		try {
-			loginResult = await api.exec(copy.id, claimLoginCommand, {
-				stdin: `${reidentifyClaim}\n`,
-			});
+			restartResult = await api.exec(copy.id, RESTART_OPENBOT_COMMAND);
 		} catch (error) {
 			return failAfterFork(
 				copy,
-				`could not sign ${newName} in with the claim: ${errorMessage(error)}`,
+				`could not restart OpenBot on ${newName}: ${errorMessage(error)}`,
 			);
 		}
-		emit(loginResult);
-		if (loginResult.exitCode !== 0) {
+		if (restartResult.exitCode !== 0) {
 			return failAfterFork(
 				copy,
-				`OpenBot claim sign-in failed on ${newName} (exit code ${loginResult.exitCode})`,
+				`restarting OpenBot on ${newName} failed (exit code ${restartResult.exitCode})`,
 			);
 		}
+
+		step(`Waiting for OpenBot on ${newName} to be ready for a claim`);
+		const signInResult = await signInWithClaim(ctx, api, copy, reidentifyClaim);
+		if (!signInResult.ok) {
+			return failSignInMissing(
+				copy,
+				signInResult.message ?? `could not sign ${newName} in with the claim`,
+			);
+		}
+		const copyStatusResult = signInResult.status;
 
 		step(`Verifying OpenBot on ${newName} and ${src}`);
-		let copyStatusResult: ExecOutput;
-		try {
-			copyStatusResult = await api.exec(copy.id, OPENBOT_STATUS_COMMAND);
-		} catch (error) {
-			return failAfterFork(
-				copy,
-				`could not verify OpenBot sign-in on ${newName}: ${errorMessage(error)}`,
-			);
-		}
-		if (copyStatusResult.exitCode !== 0) {
-			return failAfterFork(
-				copy,
-				`'sudo openbot status' failed on ${newName} after the claim (try: boxd-openbot logs ${newName})`,
-			);
-		}
-		const copyStatus = parseStatus(copyStatusResult.stdout);
-		if (!copyStatus.signedIn) {
-			return failAfterFork(
-				copy,
-				`OpenBot on ${newName} is not signed in after redeeming the claim`,
-			);
-		}
-
 		let sourceStatusResult: ExecOutput;
 		try {
 			sourceStatusResult = await api.exec(source.id, OPENBOT_STATUS_COMMAND);

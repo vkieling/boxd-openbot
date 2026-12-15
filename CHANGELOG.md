@@ -25,8 +25,15 @@ Initial TypeScript release. Replaces the bash prototype kept in `legacy/`.
   signed-in OpenBot server, agents included, into a separately registered
   server; briefly blocks OpenBot's account service on the source (about 1 s
   offline), forks with a boxd-only egress allowlist, moves the copied server
-  identity files aside, resets the copy's machine-id, restores egress, signs
-  the copy in with the claim and verifies both servers.
+  identity files aside, resets the copy's machine-id, restores egress, restarts
+  OpenBot on the copy and waits until it is ready for a claim (signed out and
+  unconfigured for 3 stable polls, up to 90 s) before signing the copy in with
+  the claim and verifying both servers.
+- `signin NAME [--claim-file/--claim-env]`: signs an installed, not-signed-in
+  OpenBot server in with a one-time claim after checking it is not already
+  signed in and waiting until OpenBot is ready for a claim; a refused claim or
+  timeout keeps a `fork --reidentify` copy and points to `signin` with a NEW
+  claim instead of re-forking.
 - `bake NAME SNAPSHOT`: warns if the server is signed in, then saves a boxd
   snapshot to use as a template.
 - `status NAME`, `list`, `logs NAME [-n N]`, and `destroy NAME [-y]`.

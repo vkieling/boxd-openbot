@@ -7,6 +7,7 @@ export { run as destroy, run as runDestroy } from "./commands/destroy.js";
 export { run as fork, run as runFork } from "./commands/fork.js";
 export { run as list, run as runList } from "./commands/list.js";
 export { run as logs, run as runLogs } from "./commands/logs.js";
+export { run as runSignin, run as signin, signInWithClaim, } from "./commands/signin.js";
 export { run as runStatus, run as status } from "./commands/status.js";
 export * from "./openbot.js";
 export * from "./types.js";
@@ -16,10 +17,12 @@ import { run as runDestroy } from "./commands/destroy.js";
 import { run as runFork } from "./commands/fork.js";
 import { run as runList } from "./commands/list.js";
 import { run as runLogs } from "./commands/logs.js";
+import { run as runSignin } from "./commands/signin.js";
 import { run as runStatus } from "./commands/status.js";
 export const commands = {
     create: runCreate,
     fork: runFork,
+    signin: runSignin,
     bake: runBake,
     status: runStatus,
     list: runList,

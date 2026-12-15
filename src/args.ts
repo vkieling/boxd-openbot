@@ -104,14 +104,22 @@ included, into a new, separately registered server:
      /var/lib/openbot/identity-from-SRC, regenerates the machine-id, restarts
      journald, starts openbot and waits up to 60 s for \`openbot status\` to
      answer signed out or unconfigured.
-  4. Restores the source's original allowlist on the copy, signs in with
+  4. Restores the source's original allowlist on the copy and restarts OpenBot
+     (\`sudo systemctl restart openbot\`) so it starts fresh with internet. Then
+     waits until \`sudo openbot status\` shows \`Account: signed out\` and
+     \`Server: unconfigured\` with no loading/error on 3 consecutive polls
+     (every 2 s, up to 90 s), signs in with
      \`sudo -u openbot -H openbot login --claim --name NEW\` (claim only on
      stdin), verifies both servers with \`sudo openbot status\`, and prints them.
+  If the copy never becomes ready for a claim or the claim login fails, the
+  copy is kept with its old identity removed and only the sign-in missing: get
+  a NEW claim and run \`boxd-openbot signin NEW --claim-file PATH\` (or
+  \`--claim-env VAR\`). Do not fork again.
   If this CLI runs inside the source VM, the copy's hostname is NEW and the
   duplicate CLI exits 0 silently without doing anything else.
-  If anything fails after the fork, the copy is left for inspection with its
-  identity backup at /var/lib/openbot/identity-from-SRC and the output says how
-  to destroy it.
+  If anything else fails after the fork, the copy is left for inspection with
+  its identity backup at /var/lib/openbot/identity-from-SRC and the output says
+  how to destroy it.
 
   --delete-after DUR        Destroy the fork after DUR (3600, 90m, 2h, 7d).
   --claim-file PATH         One-time OpenBot server claim, read from PATH.
@@ -121,6 +129,25 @@ included, into a new, separately registered server:
   --force                   Fork a signed-in server (or when status is
                             unknown) anyway; the fork copies its identity.
   --dry-run                 Print the commands instead of running them.`;
+
+const signinHelp = `Usage: boxd-openbot signin NAME [--claim-file PATH | --claim-env VAR] [--dry-run]
+
+Signs an installed, not-signed-in OpenBot server on NAME in with a one-time
+claim. First checks \`sudo openbot status\` on NAME and refuses if it is already
+signed in (\`sudo openbot logout\` would be needed and is not done
+automatically). Then waits until \`sudo openbot status\` shows
+\`Account: signed out\` and \`Server: unconfigured\`, with no loading/error in
+those lines, on 3 consecutive polls (every 2 s, up to 90 s), runs
+\`sudo -u openbot -H openbot login --claim --name NAME\` (the claim travels only
+on stdin; --name is omitted if NAME is not a valid OpenBot server name),
+verifies that NAME is signed in, and prints next steps.
+
+Use this to finish signing in a \`fork --reidentify\` copy with a NEW claim when
+the copy exists with its old identity removed and only the sign-in is missing.
+
+  --claim-file PATH  One-time OpenBot server claim, read from PATH (never echoed).
+  --claim-env VAR    One-time OpenBot server claim, read from VAR (never echoed).
+  --dry-run          Print the commands instead of running them.`;
 
 const bakeHelp = `Usage: boxd-openbot bake NAME SNAP [--dry-run]
 
@@ -253,6 +280,31 @@ export const COMMANDS: CommandSpec[] = [
 		help: forkHelp,
 	},
 	{
+		name: "signin",
+		aliases: [],
+		usage: "boxd-openbot signin NAME [--claim-file PATH | --claim-env VAR]",
+		summary: "Sign in an installed OpenBot server with a one-time claim",
+		minPositionals: 1,
+		maxPositionals: 1,
+		positionalNames: ["NAME"],
+		flags: [
+			...COMMAND_FLAGS,
+			{
+				name: "claim-file",
+				takesValue: true,
+				valueName: "PATH",
+				description: "Read a one-time OpenBot server claim from PATH",
+			},
+			{
+				name: "claim-env",
+				takesValue: true,
+				valueName: "VAR",
+				description: "Read a one-time OpenBot server claim from VAR",
+			},
+		],
+		help: signinHelp,
+	},
+	{
 		name: "bake",
 		aliases: [],
 		usage: "boxd-openbot bake NAME SNAP",
@@ -339,6 +391,8 @@ Commands:
   create NAME [options]   Create a boxd machine, install OpenBot, checkpoint, print next steps
   fork SRC NEW [--delete-after DUR] [--claim-file PATH | --claim-env VAR] [--reidentify] [--force]
                           Fork a machine as another OpenBot server
+  signin NAME [--claim-file PATH | --claim-env VAR]
+                          Sign in an installed, not-signed-in OpenBot server with a one-time claim
   bake NAME SNAP          Save an installed (ideally not signed-in) server as a reusable snapshot
   status NAME             Show the boxd machine status and \`sudo openbot status\`
   list                    List machines labeled app=openbot
@@ -368,6 +422,10 @@ fork options:
   --reidentify              Clone a signed-in server, agents included, into a separately registered server (requires a claim)
   --force                   Fork a signed-in server anyway (copies the OpenBot identity)
 
+signin options:
+  --claim-file PATH         Read a one-time OpenBot server claim from PATH (never echoed)
+  --claim-env VAR           Read a one-time OpenBot server claim from environment variable VAR
+
 Examples:
   boxd-openbot create my-openbot
   boxd-openbot create my-openbot --size 4x16 --always-on --delete-after 7d
@@ -375,6 +433,7 @@ Examples:
   boxd-openbot create my-openbot --claim-env OPENBOT_CLAIM   # VAR already exported
   boxd-openbot create my-openbot-2 --from-snapshot openbot-template
   boxd-openbot fork my-openbot my-openbot-2
+  boxd-openbot signin my-openbot --claim-file ~/.config/openbot/claim
   boxd-openbot list
   boxd-openbot status my-openbot
   boxd-openbot logs my-openbot -n 50

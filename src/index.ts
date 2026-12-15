@@ -8,6 +8,11 @@ export { run as destroy, run as runDestroy } from "./commands/destroy.ts";
 export { run as fork, run as runFork } from "./commands/fork.ts";
 export { run as list, run as runList } from "./commands/list.ts";
 export { run as logs, run as runLogs } from "./commands/logs.ts";
+export {
+	run as runSignin,
+	run as signin,
+	signInWithClaim,
+} from "./commands/signin.ts";
 export { run as runStatus, run as status } from "./commands/status.ts";
 export * from "./openbot.ts";
 export * from "./types.ts";
@@ -18,11 +23,13 @@ import { run as runDestroy } from "./commands/destroy.ts";
 import { run as runFork } from "./commands/fork.ts";
 import { run as runList } from "./commands/list.ts";
 import { run as runLogs } from "./commands/logs.ts";
+import { run as runSignin } from "./commands/signin.ts";
 import { run as runStatus } from "./commands/status.ts";
 
 export const commands = {
 	create: runCreate,
 	fork: runFork,
+	signin: runSignin,
 	bake: runBake,
 	status: runStatus,
 	list: runList,
