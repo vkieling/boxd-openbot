@@ -617,7 +617,7 @@ test("doctor inside a machine lists failures with one-line fixes and supports --
 		outText,
 		/fix: create the key once: boxd auth keys create openbot-clone --expires-in-secs=86400; boxd env set OPENBOT_BOXD_API_KEY --secret --domains boxd\.sh,\*\.boxd\.sh --scope private; then run `boxd-openbot enable-clone kind-foam` on your computer/,
 	);
-	assert.match(outText, /fix: free a machine slot/);
+	assert.match(outText, /fix: destroy an unused machine/);
 
 	const jsonFake = new FakeBoxd();
 	await seedMachine(jsonFake, "kind-foam");

@@ -239,16 +239,23 @@ async function runLocalChecks(
 					machineCount,
 					typeof limit.vmCount === "number" ? limit.vmCount : 0,
 				);
-				const ok = used < limit.maxVms;
+				// boxd caps an org without a payment method at 2 machines, and the
+				// machine-limit API doesn't report that cap (max_vms stays at the
+				// plan's number). Count 2 as full: a false alarm on a paid account
+				// costs a re-check, a wasted claim costs the user an approval.
+				const unpaidCap = 2;
+				const ok = used < limit.maxVms && used < unpaidCap;
 				checks.push({
 					name: "machine-slot",
 					ok,
 					detail: ok
-						? `${used} of ${limit.maxVms} machine slots used; ${limit.maxVms - used} free`
-						: `${used} of ${limit.maxVms} machine slots used; no free slot for the clone`,
+						? `${used} machine(s) in use; the clone needs one more (an account without a payment method can have ${unpaidCap})`
+						: used >= limit.maxVms
+							? `${used} of ${limit.maxVms} machine slots used; no free slot for the clone`
+							: `${used} machines in use; an account without a payment method can have ${unpaidCap}, so the clone may not fit`,
 					fix: ok
 						? ""
-						: "free a machine slot (destroy an unused machine) or ask the org owner to raise the machine limit",
+						: "destroy an unused machine, or add a payment method in the boxd console (raises the limit); if the account already has one, ignore this",
 				});
 			} else {
 				checks.push({
