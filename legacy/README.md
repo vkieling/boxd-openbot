@@ -1,6 +1,6 @@
 # boxd-openbot
 
-> **Legacy prototype.** This is the original bash implementation of `boxd-openbot`, superseded by the TypeScript CLI in the repository root (`npm install -g github:vkieling/boxd-openbot`). It is kept for reference only and is not maintained. See the root [README](../README.md) for current usage.
+> **Legacy prototype.** This is the original bash implementation of `boxd-openbot`, superseded by the TypeScript CLI in the repository root (`npm install -g https://github.com/vkieling/boxd-openbot/archive/refs/heads/main.tar.gz`). It is kept for reference only and is not maintained. See the root [README](../README.md) for current usage.
 
 Provision [OpenBot](https://github.com/nightly-labs/openbot) self-hosted servers on [boxd](https://boxd.sh) cloud VMs with one command.
 

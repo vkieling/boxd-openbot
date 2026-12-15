@@ -2,7 +2,7 @@
 # Shared setup for the examples. Source it; don't run it.
 #
 # Needs BOXD_API_KEY (create one at https://app.boxd.sh/keys).
-# Runs `npx github:vkieling/boxd-openbot` by default. Set BOXD_OPENBOT_BIN to use another command,
+# Runs `npx https://github.com/vkieling/boxd-openbot/archive/refs/heads/main.tar.gz` by default. Set BOXD_OPENBOT_BIN to use another command,
 # for example from a checkout: export BOXD_OPENBOT_BIN="node dist/cli.js"
 #
 # Machines are destroyed when the script exits, unless you pass --keep.
@@ -13,7 +13,7 @@ set -euo pipefail
 
 # The CLI command, split on whitespace so BOXD_OPENBOT_BIN can hold arguments.
 # `--yes` keeps npx from asking before it downloads the package.
-read -r -a BOXD_OPENBOT <<<"${BOXD_OPENBOT_BIN:-npx --yes github:vkieling/boxd-openbot}"
+read -r -a BOXD_OPENBOT <<<"${BOXD_OPENBOT_BIN:-npx --yes https://github.com/vkieling/boxd-openbot/archive/refs/heads/main.tar.gz}"
 
 # One suffix per run, so the names of one example sort together and stay unique.
 RUN_SUFFIX="$(printf '%04x%02x' $((RANDOM % 65536)) $((RANDOM % 256)))"

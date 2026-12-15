@@ -19,14 +19,19 @@ can roll back or make more servers. A boxd machine is a full Ubuntu 24.04 VM
 The package is not on npm yet. Install it from GitHub:
 
 ```bash
-npm install -g github:vkieling/boxd-openbot
+npm install -g https://github.com/vkieling/boxd-openbot/archive/refs/heads/main.tar.gz
 ```
 
 Or run it without installing:
 
 ```bash
-npx github:vkieling/boxd-openbot --help
+npx https://github.com/vkieling/boxd-openbot/archive/refs/heads/main.tar.gz --help
 ```
+
+npm 11 may warn that it skipped the install script of `protobufjs`, a
+dependency of the boxd SDK. The CLI doesn't need that script, so you can ignore
+the warning. Install from the tarball URL above, not with `github:…`: npm 11
+leaves global installs from git half extracted.
 
 Requires Node.js 22.19 or newer. The package also exports the TypeScript API
 that the CLI uses: `createBoxdApi`, the command functions, and the claim and
@@ -216,7 +221,7 @@ runs setup commands in the machine over the boxd exec API (`bash -lc`, as the
 ## Examples
 
 Each script runs against real boxd and destroys the machines it creates when it
-exits (pass `--keep` to keep them). They use `npx github:vkieling/boxd-openbot` by default; set
+exits (pass `--keep` to keep them). They use `npx https://github.com/vkieling/boxd-openbot/archive/refs/heads/main.tar.gz` by default; set
 `BOXD_OPENBOT_BIN` to run another command, for example a local build.
 
 - [`examples/quickstart.sh`](examples/quickstart.sh): creates a `1x4` server
