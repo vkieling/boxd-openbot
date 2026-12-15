@@ -100,9 +100,8 @@ export async function main(
 	const ctx: CommandContext = {
 		async boxd(): Promise<BoxdApi> {
 			if (apiPromise === undefined) {
-				if (!process.env.BOXD_API_KEY && !process.env.BOXD_TOKEN) {
-					throw new Error(AUTH_MESSAGE);
-				}
+				// No key check here: inside a boxd machine the SDK signs in with
+				// the machine's own credential, without BOXD_API_KEY.
 				apiPromise = Promise.resolve().then(async () => {
 					const api = await createBoxdApi();
 					openedApi = api;
@@ -133,7 +132,11 @@ export async function main(
 	try {
 		return await runner(ctx, args);
 	} catch (error) {
-		process.stderr.write(`boxd-openbot: ${oneLine(errorMessage(error))}\n`);
+		const message = oneLine(errorMessage(error));
+		process.stderr.write(`boxd-openbot: ${message}\n`);
+		if (/missing.?credentials|authenticat/i.test(message)) {
+			process.stderr.write(`boxd-openbot: ${AUTH_MESSAGE}\n`);
+		}
 		return 1;
 	} finally {
 		if (openedApi !== undefined) {
