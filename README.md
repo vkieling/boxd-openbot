@@ -193,6 +193,7 @@ Flags:
 | --- | --- |
 | `BOXD_API_KEY` | boxd API key (`bxd_...`) |
 | `BOXD_TOKEN` | Accepted instead of `BOXD_API_KEY` |
+| `OPENBOT_BOXD_API_KEY` | Used when `BOXD_API_KEY` and `BOXD_TOKEN` are not set. boxd reserves `BOXD_*` names, so store a key for a machine under this name: `boxd env set OPENBOT_BOXD_API_KEY --secret --domains boxd.sh,*.boxd.sh --scope private`. The machine then holds only a placeholder, and boxd adds the real key on requests to boxd.sh. `fork --reidentify` needs a key from inside a machine: the machine's own credential may not change egress |
 | `BOXD_REGION` | Region for new machines, for example `fra` or `nyc` |
 | `BOXD_BASE_URL` | boxd API base URL; defaults to production |
 

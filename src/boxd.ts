@@ -203,6 +203,14 @@ async function execWithStdin(
 }
 
 export function createBoxdApi(opts: CreateBoxdApiOptions = {}): BoxdApi {
+	// BOXD_* names are reserved for boxd's own env vars, so a key stored with
+	// `boxd env set --secret` (e.g. bound to boxd.sh) needs another name.
+	const fallbackKey = process.env.BOXD_API_KEY
+		? undefined
+		: process.env.OPENBOT_BOXD_API_KEY;
+	if (fallbackKey && !opts.apiKey && !opts.token && !process.env.BOXD_TOKEN) {
+		opts = { ...opts, apiKey: fallbackKey };
+	}
 	ensureInMachineHints();
 	const client = new Boxd(opts);
 
