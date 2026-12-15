@@ -46,17 +46,35 @@ takes an 'openbot-installed' checkpoint, and prints next steps (ssh +
 
 Claims come from the OpenBot desktop app: Add server -> Other options -> New
 server on another computer. They work once and expire after 15 minutes.`;
-const forkHelp = `Usage: boxd-openbot fork SRC NEW [--delete-after DUR] [--dry-run]
+const forkHelp = `Usage: boxd-openbot fork SRC NEW [--delete-after DUR] [--claim-file PATH | --claim-env VAR] [--force] [--dry-run]
 
-Forks the boxd machine SRC into a new machine NEW labeled app=openbot.
+Forks the boxd machine SRC into a new machine NEW labeled app=openbot and
+created-by=boxd-openbot.
 
-A fork copies memory and disk, including the OpenBot server's sign-in and data:
-both machines are signed in as the same OpenBot server identity. Prefer forking
-a server that is not signed in yet, or sign the fork out with
-\`sudo openbot logout\` (ssh NEW.boxd) and sign in separately.
+Before forking, fork checks \`sudo openbot status\` on SRC:
+  - If SRC is signed in to OpenBot, fork refuses: a fork copies the machine's
+    memory and disk, including the signed-in OpenBot server identity (account
+    session + keyring), so both machines would claim to be the same server.
+    Instead bake a server that is not signed in and create from the snapshot:
+      boxd-openbot bake <unsigned-server> <snap>
+      boxd-openbot create <name> --from-snapshot <snap>
+    Pass --force to fork anyway (the fork copies the signed-in identity).
+  - If SRC is signed out, fork forks and, with a claim, signs the fork in with
+    \`sudo -u openbot -H openbot login --claim --name NEW\` (the claim travels
+    only on stdin). Without a claim it prints ssh and \`sudo openbot login\`
+    steps for the fork. If NEW is not a valid OpenBot server name, --name is
+    omitted and the output says how to rename it.
+  - If OpenBot is not installed on SRC (non-zero status with no status output),
+    fork makes a plain machine fork.
+  - If OpenBot status cannot be determined (exec error), fork refuses unless
+    --force is given.
 
-  --delete-after DUR  Destroy the fork after DUR (3600, 90m, 2h, 7d).
-  --dry-run           Print the commands instead of running them.`;
+  --delete-after DUR        Destroy the fork after DUR (3600, 90m, 2h, 7d).
+  --claim-file PATH         One-time OpenBot server claim, read from PATH.
+  --claim-env VAR           One-time OpenBot server claim, read from VAR.
+  --force                   Fork a signed-in server (or when status is
+                            unknown) anyway; the fork copies its identity.
+  --dry-run                 Print the commands instead of running them.`;
 const bakeHelp = `Usage: boxd-openbot bake NAME SNAP [--dry-run]
 
 Checks \`sudo openbot status\` on NAME, warns if the server is signed in, then
@@ -141,7 +159,7 @@ export const COMMANDS = [
     {
         name: "fork",
         aliases: [],
-        usage: "boxd-openbot fork SRC NEW [--delete-after DUR]",
+        usage: "boxd-openbot fork SRC NEW [--delete-after DUR] [--claim-file PATH | --claim-env VAR] [--force]",
         summary: "Fork a machine as a new OpenBot server",
         minPositionals: 2,
         maxPositionals: 2,
@@ -153,6 +171,23 @@ export const COMMANDS = [
                 takesValue: true,
                 valueName: "DUR",
                 description: "Destroy the fork after DUR (e.g. 2h, 7d)",
+            },
+            {
+                name: "claim-file",
+                takesValue: true,
+                valueName: "PATH",
+                description: "Read a one-time OpenBot server claim from PATH",
+            },
+            {
+                name: "claim-env",
+                takesValue: true,
+                valueName: "VAR",
+                description: "Read a one-time OpenBot server claim from VAR",
+            },
+            {
+                name: "force",
+                takesValue: false,
+                description: "Fork a signed-in server anyway (copies its identity)",
             },
         ],
         help: forkHelp,
@@ -239,7 +274,8 @@ Usage:
 
 Commands:
   create NAME [options]   Create a boxd machine, install OpenBot, checkpoint, print next steps
-  fork SRC NEW            Fork a machine as another OpenBot server
+  fork SRC NEW [--delete-after DUR] [--claim-file PATH | --claim-env VAR] [--force]
+                          Fork a machine as another OpenBot server
   bake NAME SNAP          Save an installed (ideally not signed-in) server as a reusable snapshot
   status NAME             Show the boxd machine status and \`sudo openbot status\`
   list                    List machines labeled app=openbot
@@ -261,6 +297,12 @@ create options:
   --delete-after DUR|CRON   Destroy the machine after DUR (e.g. 2h, 7d) or at a UTC cron time
   --no-checkpoint           Skip the pre-openbot and openbot-installed checkpoints
   --dry-run                 Print the commands instead of running them
+
+fork options:
+  --delete-after DUR        Destroy the fork after DUR (e.g. 2h, 7d)
+  --claim-file PATH         Read a one-time OpenBot server claim from PATH (never echoed)
+  --claim-env VAR           Read a one-time OpenBot server claim from environment variable VAR
+  --force                   Fork a signed-in server anyway (copies the OpenBot identity)
 
 Examples:
   boxd-openbot create my-openbot

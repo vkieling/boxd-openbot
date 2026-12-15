@@ -1,19 +1,37 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { run as runCreate } from "../src/commands/create.ts";
+import { run as runFork } from "../src/commands/fork.ts";
 import {
 	OPENBOT_STATUS_COMMAND,
 	PROBE_OPENBOT_COMMAND,
 } from "../src/openbot.ts";
-import type { ExecOutput } from "../src/types.ts";
+import { type ExecOutput, LABELS, type MachineInfo } from "../src/types.ts";
 import { FakeBoxd } from "./fake.ts";
-import { allOutput, makeContext, parsed } from "./helpers.ts";
+import { allOutput, makeContext, methodNames, parsed } from "./helpers.ts";
 
 const SECRET = "CLAIM_SUPER_SECRET_123";
 const STATUS_SIGNED_IN = `OpenBot 0.89.0
 Account: user@example.com
 Server: boxd-kind-foam (online)
 `;
+const STATUS_SIGNED_OUT = `OpenBot 0.89.0
+Account: signed out. Sign in with: openbot login
+Server: boxd-kind-foam (online)
+`;
+
+async function seedMachine(fake: FakeBoxd, name: string): Promise<MachineInfo> {
+	const created = await fake.createMachine({
+		name,
+		size: "1x4",
+		labels: { ...LABELS },
+	});
+	const stored = fake.machines.get(created.id);
+	assert.ok(stored);
+	stored.status = "running";
+	fake.calls.length = 0;
+	return stored;
+}
 
 function ok(stdout = ""): ExecOutput {
 	return { stdout, stderr: "", exitCode: 0 };
@@ -264,4 +282,193 @@ test("claim on a snapshot server still goes only to stdin", async () => {
 	assert.equal(code, 0);
 	assertNoSecret(allOutput(ctx));
 	assertClaimOnStdinOnly(fake, observed);
+});
+
+test("fork with --claim-env sends the claim only on the fork's login stdin", async () => {
+	const fake = new FakeBoxd();
+	const source = await seedMachine(fake, "source-one");
+	const observed: Array<{ id: string; command: string; stdin?: string }> = [];
+	fake.onExec = (id: string, command: string, stdin?: string): ExecOutput => {
+		observed.push({ id, command, stdin });
+		if (command === OPENBOT_STATUS_COMMAND) {
+			return ok(id === source.id ? STATUS_SIGNED_OUT : STATUS_SIGNED_IN);
+		}
+		return ok("signed in\n");
+	};
+	const ctx = makeContext({ fake, env: { X: SECRET } });
+
+	const code = await runFork(
+		ctx,
+		parsed("fork", "source-one", "new-one", "--claim-env", "X"),
+	);
+	assert.equal(code, 0);
+	const fork = [...fake.machines.values()].find(
+		(machine) => machine.name === "new-one",
+	);
+	assert.ok(fork);
+	assert.notEqual(fork.id, source.id);
+	assert.deepEqual(methodNames(fake), [
+		"getMachine",
+		"exec",
+		"forkMachine",
+		"exec",
+		"exec",
+	]);
+	assert.deepEqual(fake.calls[1]?.args, [
+		source.id,
+		OPENBOT_STATUS_COMMAND,
+		{},
+	]);
+	const loginCall = fake.calls[3];
+	const verifyCall = fake.calls[4];
+	assert.equal(loginCall?.args[0], fork.id);
+	assert.notEqual(loginCall?.args[0], source.id);
+	assert.equal(
+		loginCall?.args[1],
+		"sudo -u openbot -H openbot login --claim --name new-one",
+	);
+	const meta = loginCall?.args[2] as Record<string, unknown>;
+	assert.equal(meta.stdinLength, `${SECRET}\n`.length);
+	assert.equal("stdin" in meta, false);
+	assert.equal(verifyCall?.args[0], fork.id);
+	assert.equal(verifyCall?.args[1], OPENBOT_STATUS_COMMAND);
+	const verifyMeta = verifyCall?.args[2] as Record<string, unknown> | undefined;
+	assert.equal(verifyMeta?.stdinLength, undefined);
+	assertNoSecret(fake.calls.map((call) => JSON.stringify(call.args)));
+	assertNoSecret(allOutput(ctx));
+
+	const loginObserved = observed.find((entry) =>
+		entry.command.includes("login --claim"),
+	);
+	assert.ok(loginObserved);
+	assert.equal(loginObserved.id, fork.id);
+	assert.notEqual(loginObserved.id, source.id);
+	assert.equal(loginObserved.stdin, `${SECRET}\n`);
+	for (const entry of observed) {
+		assert.equal(entry.command.includes(SECRET), false);
+		if (entry !== loginObserved) {
+			assert.equal(entry.stdin, undefined);
+		}
+	}
+	const outText = ctx.out.join("\n");
+	assert.match(outText, /OpenBot is signed in on new-one with the claim\./);
+	assert.match(outText, /server list as 'new-one'/);
+	assert.match(outText, /ssh new-one\.boxd/);
+});
+
+test("fork with --claim-file sends the trimmed claim only on the fork's login stdin", async () => {
+	const fake = new FakeBoxd();
+	const source = await seedMachine(fake, "source-one");
+	const observed: Array<{ id: string; command: string; stdin?: string }> = [];
+	fake.onExec = (id: string, command: string, stdin?: string): ExecOutput => {
+		observed.push({ id, command, stdin });
+		if (command === OPENBOT_STATUS_COMMAND) {
+			return ok(id === source.id ? STATUS_SIGNED_OUT : STATUS_SIGNED_IN);
+		}
+		return ok("signed in\n");
+	};
+	const ctx = makeContext({
+		fake,
+		files: { "claim.txt": `  ${SECRET}  \nsecond line\n` },
+	});
+
+	const code = await runFork(
+		ctx,
+		parsed("fork", "source-one", "new-one", "--claim-file", "claim.txt"),
+	);
+	assert.equal(code, 0);
+	const login = observed.find((entry) =>
+		entry.command.includes("login --claim"),
+	);
+	assert.ok(login);
+	assert.equal(login.stdin, `${SECRET}\n`);
+	assertNoSecret(allOutput(ctx));
+	const loginCall = fake.calls.find(
+		(call) =>
+			call.method === "exec" &&
+			typeof call.args[1] === "string" &&
+			(call.args[1] as string).includes("login --claim"),
+	);
+	assert.ok(loginCall);
+	const meta = loginCall.args[2] as Record<string, unknown>;
+	assert.equal(meta.stdinLength, `${SECRET}\n`.length);
+	assert.equal("stdin" in meta, false);
+});
+
+test("fork claim login omits --name for an invalid server name and says how to rename", async () => {
+	const fake = new FakeBoxd();
+	const source = await seedMachine(fake, "source-one");
+	const observed: Array<{ id: string; command: string; stdin?: string }> = [];
+	fake.onExec = (id: string, command: string, stdin?: string): ExecOutput => {
+		observed.push({ id, command, stdin });
+		if (command === OPENBOT_STATUS_COMMAND) {
+			return ok(id === source.id ? STATUS_SIGNED_OUT : STATUS_SIGNED_IN);
+		}
+		return ok("signed in\n");
+	};
+	const ctx = makeContext({ fake, env: { X: SECRET } });
+
+	const code = await runFork(
+		ctx,
+		parsed("fork", "source-one", "short", "--claim-env", "X"),
+	);
+	assert.equal(code, 0);
+	const login = observed.find((entry) =>
+		entry.command.includes("login --claim"),
+	);
+	assert.ok(login);
+	assert.equal(login.command, "sudo -u openbot -H openbot login --claim");
+	assert.equal(login.command.includes("--name"), false);
+	assert.equal(login.stdin, `${SECRET}\n`);
+	const outText = ctx.out.join("\n");
+	assert.match(outText, /not a 6-32 character OpenBot server name/);
+	assert.match(outText, /rename later with: sudo openbot name <name>/);
+	assert.match(outText, /server list as 'OpenBot'/);
+	assertNoSecret(allOutput(ctx));
+});
+
+test("fork claim output is redacted when the remote command echoes it", async () => {
+	const fake = new FakeBoxd();
+	const source = await seedMachine(fake, "source-one");
+	fake.onExec = (id: string, command: string, stdin?: string): ExecOutput => {
+		if (command === OPENBOT_STATUS_COMMAND) {
+			return ok(id === source.id ? STATUS_SIGNED_OUT : STATUS_SIGNED_IN);
+		}
+		return {
+			stdout: `saw ${stdin ?? ""}`,
+			stderr: `note ${stdin ?? ""}`,
+			exitCode: 0,
+		};
+	};
+	const ctx = makeContext({ fake, env: { X: SECRET } });
+	const code = await runFork(
+		ctx,
+		parsed("fork", "source-one", "new-one", "--claim-env", "X"),
+	);
+	assert.equal(code, 0);
+	assertNoSecret(allOutput(ctx));
+	assert.match(ctx.out.join("\n"), /<redacted>/);
+	assert.match(ctx.err.join("\n"), /<redacted>/);
+});
+
+test("fork refuses a signed-in source with a claim without sending or printing the claim", async () => {
+	const fake = new FakeBoxd();
+	const source = await seedMachine(fake, "source-one");
+	fake.onExec = (_id: string, command: string) =>
+		command === OPENBOT_STATUS_COMMAND ? ok(STATUS_SIGNED_IN) : ok();
+	const ctx = makeContext({ fake, env: { X: SECRET } });
+
+	const code = await runFork(
+		ctx,
+		parsed("fork", "source-one", "new-one", "--claim-env", "X"),
+	);
+	assert.equal(code, 1);
+	assert.deepEqual(methodNames(fake), ["getMachine", "exec"]);
+	assert.deepEqual(fake.calls[1]?.args, [
+		source.id,
+		OPENBOT_STATUS_COMMAND,
+		{},
+	]);
+	assertNoSecret(allOutput(ctx));
+	assertNoSecret(fake.calls.map((call) => JSON.stringify(call.args)));
 });

@@ -452,9 +452,11 @@ test("create dry-run prints the plan without calling boxd", async () => {
 	);
 });
 
-test("fork forks the source machine and warns about shared OpenBot identity", async () => {
+test("fork checks status and forks an unsigned-in source without a warning", async () => {
 	const fake = new FakeBoxd();
 	const source = await seedMachine(fake, "source-one");
+	fake.onExec = (_id: string, command: string) =>
+		command === OPENBOT_STATUS_COMMAND ? ok(SIGNED_OUT_STATUS) : ok();
 	const ctx = makeContext({ fake });
 
 	const code = await runFork(
@@ -462,9 +464,14 @@ test("fork forks the source machine and warns about shared OpenBot identity", as
 		parsed("fork", "source-one", "new-one", "--delete-after", "2h"),
 	);
 	assert.equal(code, 0);
-	assert.deepEqual(methodNames(fake), ["getMachine", "forkMachine"]);
+	assert.deepEqual(methodNames(fake), ["getMachine", "exec", "forkMachine"]);
 	assert.deepEqual(fake.calls[0]?.args, ["source-one"]);
 	assert.deepEqual(fake.calls[1]?.args, [
+		source.id,
+		OPENBOT_STATUS_COMMAND,
+		{},
+	]);
+	assert.deepEqual(fake.calls[2]?.args, [
 		source.id,
 		{
 			name: "new-one",
@@ -472,10 +479,71 @@ test("fork forks the source machine and warns about shared OpenBot identity", as
 			deleteAfterSeconds: 7200,
 		},
 	]);
+	assert.equal(
+		ctx.err.join("\n").includes("same OpenBot server identity"),
+		false,
+	);
+	const outText = ctx.out.join("\n");
+	assert.match(outText, /Machine new-one was forked from source-one/);
+	assert.match(
+		outText,
+		/OpenBot is installed on new-one but not signed in yet\./,
+	);
+	assert.match(outText, /1\. ssh new-one\.boxd/);
+	assert.match(outText, /2\. sudo openbot login --name new-one/);
+});
+
+test("fork refuses a signed-in source without --force", async () => {
+	const fake = new FakeBoxd();
+	const source = await seedMachine(fake, "source-one");
+	fake.onExec = (_id: string, command: string) =>
+		command === OPENBOT_STATUS_COMMAND ? ok(SIGNED_IN_STATUS) : ok();
+	const ctx = makeContext({ fake });
+
+	const code = await runFork(ctx, parsed("fork", "source-one", "new-one"));
+	assert.equal(code, 1);
+	assert.deepEqual(methodNames(fake), ["getMachine", "exec"]);
+	assert.deepEqual(fake.calls[1]?.args, [
+		source.id,
+		OPENBOT_STATUS_COMMAND,
+		{},
+	]);
+	assert.equal(fake.machines.size, 1);
+	const errText = ctx.err.join("\n");
+	assert.match(
+		errText,
+		/refusing to fork source-one: it is signed in to OpenBot as user@example\.com/,
+	);
+	assert.match(
+		errText,
+		/signed-in OpenBot server identity \(account session \+ keyring\)/,
+	);
+	assert.match(errText, /claim to be the same server/);
+	assert.match(errText, /boxd-openbot bake <unsigned-server> <snap>/);
+	assert.match(errText, /boxd-openbot create <name> --from-snapshot <snap>/);
+	assert.match(errText, /--force/);
+});
+
+test("fork --force forks a signed-in source and prints the identity warning", async () => {
+	const fake = new FakeBoxd();
+	const source = await seedMachine(fake, "source-one");
+	fake.onExec = (_id: string, command: string) =>
+		command === OPENBOT_STATUS_COMMAND ? ok(SIGNED_IN_STATUS) : ok();
+	const ctx = makeContext({ fake });
+
+	const code = await runFork(
+		ctx,
+		parsed("fork", "source-one", "new-one", "--force"),
+	);
+	assert.equal(code, 0);
+	assert.deepEqual(methodNames(fake), ["getMachine", "exec", "forkMachine"]);
+	assert.deepEqual(fake.calls[2]?.args, [
+		source.id,
+		{ name: "new-one", labels: { ...LABELS } },
+	]);
 	const errText = ctx.err.join("\n");
 	assert.match(errText, /same OpenBot server identity/);
 	assert.match(errText, /both are signed in as the same server/);
-	assert.match(errText, /not signed in yet/);
 	assert.match(errText, /sudo openbot logout/);
 	assert.match(
 		ctx.out.join("\n"),
@@ -483,13 +551,74 @@ test("fork forks the source machine and warns about shared OpenBot identity", as
 	);
 });
 
+test("fork treats a source without OpenBot as a plain machine fork", async () => {
+	const fake = new FakeBoxd();
+	const source = await seedMachine(fake, "source-one");
+	fake.onExec = () => ({
+		stdout: "",
+		stderr: "bash: line 1: openbot: command not found\n",
+		exitCode: 127,
+	});
+	const ctx = makeContext({ fake });
+
+	const code = await runFork(ctx, parsed("fork", "source-one", "new-one"));
+	assert.equal(code, 0);
+	assert.deepEqual(methodNames(fake), ["getMachine", "exec", "forkMachine"]);
+	assert.deepEqual(fake.calls[2]?.args, [
+		source.id,
+		{ name: "new-one", labels: { ...LABELS } },
+	]);
+	assert.match(ctx.out.join("\n"), /plain machine fork/);
+	assert.equal(ctx.err.join("\n").includes("warning: a fork copies"), false);
+});
+
+test("fork refuses an undeterminable status unless --force is given", async () => {
+	const fake = new FakeBoxd();
+	await seedMachine(fake, "source-one");
+	fake.failNext("exec", new Error("exec connection failed"));
+	const ctx = makeContext({ fake });
+
+	const code = await runFork(ctx, parsed("fork", "source-one", "new-one"));
+	assert.equal(code, 1);
+	assert.deepEqual(methodNames(fake), ["getMachine", "exec"]);
+	const errText = ctx.err.join("\n");
+	assert.match(
+		errText,
+		/could not determine whether it is signed in to OpenBot/,
+	);
+	assert.match(errText, /exec connection failed/);
+	assert.match(errText, /--force/);
+	assert.equal(fake.machines.size, 1);
+
+	const forcedFake = new FakeBoxd();
+	const forcedSource = await seedMachine(forcedFake, "source-one");
+	forcedFake.failNext("exec", new Error("exec connection failed"));
+	const forcedCtx = makeContext({ fake: forcedFake });
+	const forcedCode = await runFork(
+		forcedCtx,
+		parsed("fork", "source-one", "new-one", "--force"),
+	);
+	assert.equal(forcedCode, 0);
+	assert.deepEqual(methodNames(forcedFake), [
+		"getMachine",
+		"exec",
+		"forkMachine",
+	]);
+	assert.deepEqual(forcedFake.calls[2]?.args, [
+		forcedSource.id,
+		{ name: "new-one", labels: { ...LABELS } },
+	]);
+	assert.match(forcedCtx.err.join("\n"), /same OpenBot server identity/);
+});
+
 test("fork without --delete-after omits the timeout and rejects cron", async () => {
 	const fake = new FakeBoxd();
 	const source = await seedMachine(fake, "source-one");
+	fake.onExec = () => ok(SIGNED_OUT_STATUS);
 	const ctx = makeContext({ fake });
 	const code = await runFork(ctx, parsed("fork", "source-one", "new-one"));
 	assert.equal(code, 0);
-	assert.deepEqual(fake.calls[1]?.args, [
+	assert.deepEqual(fake.calls[2]?.args, [
 		source.id,
 		{ name: "new-one", labels: { ...LABELS } },
 	]);
@@ -500,19 +629,47 @@ test("fork without --delete-after omits the timeout and rejects cron", async () 
 		parsed("fork", "source-one", "new-one", "--delete-after", "0 18 * * *"),
 	);
 	assert.equal(cronCode, 1);
+	assert.equal(dryCtx.boxdCalls, 0);
 	assert.match(dryCtx.err.join("\n"), /not a cron expression/);
 });
 
-test("fork dry-run never calls boxd", async () => {
+test("fork dry-run checks status and forks without calling boxd", async () => {
 	const ctx = makeContext({ dryRun: true });
 	const code = await runFork(ctx, parsed("fork", "source-one", "new-one"));
 	assert.equal(code, 0);
 	assert.equal(ctx.boxdCalls, 0);
+	const outText = ctx.out.join("\n");
 	assert.match(
-		ctx.out.join("\n"),
-		/\[dry-run\] boxd machine fork source-one new-one/,
+		outText,
+		/\[dry-run\] boxd machine exec source-one -- 'sudo openbot status'/,
 	);
-	assert.match(ctx.err.join("\n"), /sudo openbot logout/);
+	assert.match(outText, /\[dry-run\] boxd machine fork source-one new-one/);
+	assert.equal(outText.includes("login --claim"), false);
+});
+
+test("fork dry-run with a claim prints the redacted login and verifies", async () => {
+	const ctx = makeContext({ dryRun: true, env: { X: "secret123" } });
+	const code = await runFork(
+		ctx,
+		parsed("fork", "source-one", "new-one", "--claim-env", "X", "--dry-run"),
+	);
+	assert.equal(code, 0);
+	assert.equal(ctx.boxdCalls, 0);
+	const outText = ctx.out.join("\n");
+	assert.match(
+		outText,
+		/\[dry-run\] boxd machine exec source-one -- 'sudo openbot status'/,
+	);
+	assert.match(outText, /\[dry-run\] boxd machine fork source-one new-one/);
+	assert.match(
+		outText,
+		/\[dry-run\] printf '%s\\n' '<redacted>' \| boxd machine exec new-one -- 'sudo -u openbot -H openbot login --claim --name new-one'/,
+	);
+	assert.match(
+		outText,
+		/\[dry-run\] boxd machine exec new-one -- 'sudo openbot status'/,
+	);
+	assert.equal(allOutput(ctx).join("\n").includes("secret123"), false);
 });
 
 test("bake warns when signed in and saves the snapshot", async () => {
@@ -896,10 +1053,28 @@ test("args parser handles globals, aliases, help and errors", () => {
 		assert.match(help.text, /^Usage: boxd-openbot create NAME/);
 	}
 
+	const forkHelp = parseArgs(["fork", "--help"]);
+	assert.equal(forkHelp.kind, "help");
+	if (forkHelp.kind === "help") {
+		assert.match(
+			forkHelp.text,
+			/^Usage: boxd-openbot fork SRC NEW \[--delete-after DUR\]/,
+		);
+		assert.match(
+			forkHelp.text,
+			/\[--claim-file PATH \| --claim-env VAR\] \[--force\] \[--dry-run\]/,
+		);
+		assert.match(forkHelp.text, /--claim-file PATH/);
+		assert.match(forkHelp.text, /--claim-env VAR/);
+		assert.match(forkHelp.text, /--force/);
+	}
+
 	const mainHelp = parseArgs(["--help"]);
 	assert.equal(mainHelp.kind, "help");
 	if (mainHelp.kind === "help") {
 		assert.match(mainHelp.text, /fork SRC NEW/);
+		assert.match(mainHelp.text, /fork options:/);
+		assert.match(mainHelp.text, /--force/);
 	}
 
 	const version = parseArgs(["--version"]);
@@ -922,6 +1097,20 @@ test("args parser handles globals, aliases, help and errors", () => {
 	assert.equal(equals.kind, "run");
 	if (equals.kind === "run") {
 		assert.equal(equals.args.flags["delete-after"], "2h");
+	}
+
+	const forkFlags = parseArgs([
+		"fork",
+		"srv-a1",
+		"srv-b2",
+		"--claim-file",
+		"claim.txt",
+		"--force",
+	]);
+	assert.equal(forkFlags.kind, "run");
+	if (forkFlags.kind === "run") {
+		assert.equal(forkFlags.args.flags["claim-file"], "claim.txt");
+		assert.equal(forkFlags.args.flags.force, true);
 	}
 
 	const unknownFlag = parseArgs(["create", "demo-openbot", "--bogus"]);

@@ -18,7 +18,9 @@ Initial TypeScript release. Replaces the bash prototype kept in `legacy/`.
 - `--always-on` disables boxd's idle suspend and hibernate timeouts, and
   `--delete-after DUR|CRON` on `create` (a duration only on `fork`) sets a
   wall-clock delete timer.
-- `fork SOURCE NEW_NAME`: creates a new machine from an existing one.
+- `fork SOURCE NEW_NAME`: creates a new machine from an existing one; refuses
+  signed-in servers unless `--force`, and can sign the fork in with a claim
+  (`--claim-file` / `--claim-env`).
 - `bake NAME SNAPSHOT`: warns if the server is signed in, then saves a boxd
   snapshot to use as a template.
 - `status NAME`, `list`, `logs NAME [-n N]`, and `destroy NAME [-y]`.

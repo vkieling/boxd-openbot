@@ -125,7 +125,7 @@ made from it. `bake` warns when the server is signed in; read
 | Command | What it does |
 | --- | --- |
 | `create NAME [--size 1x4\|2x8\|4x16\|8x32] [--from-snapshot SNAP] [--claim-file PATH \| --claim-env VAR] [--always-on] [--delete-after DUR\|CRON] [--no-checkpoint] [--dry-run]` | Create a machine, install OpenBot, save checkpoints, print next steps |
-| `fork SRC NEW [--delete-after DUR] [--dry-run]` | Make a new machine from an existing one, memory and disk included |
+| `fork SRC NEW [--delete-after DUR] [--claim-file PATH \| --claim-env VAR] [--force] [--dry-run]` | Check OpenBot on SRC (refuse a signed-in server unless `--force`), fork the machine, optionally sign the fork in with a claim, print next steps |
 | `bake NAME SNAP [--dry-run]` | Check OpenBot on the machine, warn if signed in, save a snapshot as `SNAP` |
 | `status NAME [--json] [--dry-run]` | Show the machine's boxd state and `sudo openbot status` from inside |
 | `list [--json] [--dry-run]` | Table of machines labelled `app=openbot` (alias: `ls`) |
@@ -138,10 +138,11 @@ Flags:
 | --- | --- |
 | `--size <size>` | `1x4`, `2x8`, `4x16` or `8x32` (vCPU x GiB of memory). Default: `2x8`. Not allowed with `--from-snapshot`, because a snapshot keeps the size it was saved at |
 | `--from-snapshot <snap>` | `create`: start from a boxd snapshot, such as one saved with `bake` (a name, `name@version` or id) |
-| `--claim-file <path>` | `create`: read a one-time OpenBot claim from the first line of a file |
-| `--claim-env <var>` | `create`: read the claim from an environment variable |
+| `--claim-file <path>` | `create`, `fork`: read a one-time OpenBot claim from the first line of a file |
+| `--claim-env <var>` | `create`, `fork`: read the claim from an environment variable |
 | `--always-on` | `create`: set boxd's idle suspend and hibernate timeouts to 0 so the machine never sleeps. Costs more |
 | `--delete-after <dur\|cron>` | `create`: let boxd destroy the machine after a duration (`3600`, `90m`, `2h`, `7d`) or at a UTC cron time (`"0 18 * * *"`). `fork`: a duration only. Wall clock, and irreversible |
+| `--force` | `fork`: fork a source machine that is signed in to OpenBot (or whose OpenBot status could not be determined) anyway; the fork copies the signed-in server identity |
 | `--no-checkpoint` | `create`: skip the `pre-openbot` and `openbot-installed` checkpoints |
 | `--dry-run` | Check local inputs and print what would run instead of calling boxd; the claim shows as `<redacted>` |
 | `--json` | `status` and `list`: print JSON instead of text. `status --json` returns the machine fields plus the parsed OpenBot status |
@@ -173,6 +174,7 @@ Flags:
 | `--size` together with `--from-snapshot` | an error saying the two cannot be combined; nothing is created |
 | Both claim flags, a missing claim file, or an empty or malformed claim | a local error before anything is created; the claim value is not printed |
 | `--delete-after` is not a duration, or `fork --delete-after` gets a cron expression | an error saying what is accepted; nothing is created |
+| `fork` on a signed-in server (or when its OpenBot status cannot be determined) without `--force` | refused; nothing is forked; the error points to `bake` + `create --from-snapshot` or `--force` |
 | OpenBot's installer fails | `create` stops with the installer's output. The machine stays; the error prints how to inspect it, destroy it, and roll back to `pre-openbot` when that checkpoint was saved |
 | `sudo openbot status` fails after the install | `create` fails with the command's output; the machine stays, with the rollback hint when a `pre-openbot` checkpoint was saved |
 | A claim is expired or already used | OpenBot's installer rejects it (`server_claim_invalid`); make a new claim and create a new machine, or destroy the old one first |
@@ -194,7 +196,7 @@ Flags:
 | Hibernation | a hibernated machine wakes only on a new boxd connection, such as SSH or an exec from this tool. The OpenBot relay does not wake it, so with the default idle timers a server can go to sleep and stop answering the app until you connect. `--always-on` keeps it awake 24/7. Cost trade-off: the VM then bills for as long as it exists, with none of the idle-hibernation savings |
 | Delete-after | wall clock; fires even while the machine is hibernated, and cannot be undone. `create` takes a duration or a cron expression; `fork` takes a duration only |
 | Logs | the last `N` lines of `openbot.service` from the machine's systemd journal (default 100, at most 100000) |
-| Fork | copies the source machine as it is, including its running processes and, if the server is signed in, its OpenBot identity |
+| Fork | copies the source machine as it is, including its running processes. `fork` refuses a signed-in OpenBot server unless `--force`, because the fork copies the server's account session and keyring and both machines would claim to be the same identity; fork a not-signed-in server and sign the fork in with a claim instead |
 
 ## How it works
 
@@ -214,7 +216,7 @@ runs setup commands in the machine over the boxd exec API (`bash -lc`, as the
 | `openbot-installed` checkpoint | taken after `sudo openbot status` succeeds (skipped with `--no-checkpoint`): the known-good state for this machine |
 | `bake` | reads `sudo openbot status`, warns that the snapshot copies the server's data and, if the server is signed in, that it copies the server's identity, then saves the machine's memory and disk as a named boxd snapshot. Saving the same name again makes a new version; `name@version` selects one |
 | `--from-snapshot` | boots a new machine from a snapshot and keeps the snapshot's size. On a snapshot that already has OpenBot, a claim re-runs the installer to redeem it |
-| `fork` | copies the machine's memory and disk (and running processes) into a new machine named `NEW`, labelled `app=openbot` and `created-by=boxd-openbot`. It always warns that source and fork share the same OpenBot server identity |
+| `fork` | runs `sudo openbot status` on `SRC` before forking. If `SRC` is signed in to OpenBot, it refuses (exit 1) because the fork copies the signed-in server identity (account session + keyring), so both machines would claim to be the same server: bake a server that is not signed in and `create --from-snapshot`, or pass `--force` to fork anyway and print the identity warning. If `SRC` is signed out, it forks and, with `--claim-file`/`--claim-env`, signs the fork in with `sudo -u openbot -H openbot login --claim --name NEW` (the claim travels only on stdin), verifies `sudo openbot status`, and prints next steps; without a claim it prints ssh and `sudo openbot login` steps for the fork. If `NEW` is not a valid OpenBot server name, `--name` is omitted and the output says how to rename it. A source without OpenBot (non-zero status with no status output) becomes a plain machine fork; an exec error refuses unless `--force` is given |
 | `status` and `logs` | machine fields from boxd (`status --json` adds the parsed OpenBot status), then `sudo openbot status` or `sudo journalctl -u openbot.service -n N --no-pager` through exec |
 | `destroy` | deletes the machine and its disk. Checkpoints live on the machine and go with it; snapshots survive |
 
