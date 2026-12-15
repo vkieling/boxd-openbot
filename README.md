@@ -1,4 +1,4 @@
-![boxd-openbot: OpenBot servers on boxd microVMs](assets/banner.png)
+![boxd-openbot: OpenBot servers on boxd microVMs (unofficial community CLI)](assets/banner.png)
 
 # boxd-openbot
 
