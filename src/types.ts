@@ -46,6 +46,22 @@ export interface ForkMachineParams {
 	deleteAfterSeconds?: number;
 }
 
+/** Write-only secret metadata; values never leave the server. */
+export interface SecretInfo {
+	name: string;
+	scope?: string;
+	domains?: string[];
+	boundMachines?: number;
+	replaceIn?: string[];
+}
+
+export interface MachineLimitInfo {
+	maxVms: number;
+	vmCount: number;
+	orgName?: string;
+	isOwner?: boolean;
+}
+
 export interface ExecOptions {
 	timeoutMs?: number;
 	/** Sent on stdin, then stdin is closed. Never placed in argv or env. */
@@ -82,6 +98,10 @@ export interface BoxdApi {
 	 * everything. Forks inherit it. Takes effect within a second.
 	 */
 	setEgressAllow(id: string, entries: string[]): Promise<string[]>;
+	/** Account-wide secrets (names and scopes only; values are write-only). */
+	listSecrets(): Promise<SecretInfo[]>;
+	/** The org's machine limit and current count; may fail from a machine token. */
+	getMachineLimit(): Promise<MachineLimitInfo>;
 	close(): Promise<void>;
 }
 

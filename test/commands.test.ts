@@ -1843,6 +1843,37 @@ test("args parser handles globals, aliases, help and errors", () => {
 		assert.match(signinHelp.text, /--claim-env VAR/);
 	}
 
+	const enableCloneHelp = parseArgs(["enable-clone", "--help"]);
+	assert.equal(enableCloneHelp.kind, "help");
+	if (enableCloneHelp.kind === "help") {
+		assert.match(
+			enableCloneHelp.text,
+			/^Usage: boxd-openbot enable-clone NAME \[--version REF\] \[--dry-run\]/,
+		);
+		assert.match(enableCloneHelp.text, /default: main/);
+		assert.match(enableCloneHelp.text, /a commit SHA or tag/);
+		assert.match(enableCloneHelp.text, /OPENBOT_BOXD_API_KEY/);
+		assert.match(enableCloneHelp.text, /NODE_EXTRA_CA_CERTS/);
+	}
+
+	const doctorHelp = parseArgs(["doctor", "--help"]);
+	assert.equal(doctorHelp.kind, "help");
+	if (doctorHelp.kind === "help") {
+		assert.match(
+			doctorHelp.text,
+			/^Usage: boxd-openbot doctor \[NAME\] \[--json\]/,
+		);
+		assert.match(doctorHelp.text, /machine limit/);
+		assert.match(doctorHelp.text, /may hit the org limit/);
+		assert.match(doctorHelp.text, /checks:\[\{name,ok,detail,fix\}\]/);
+	}
+
+	const createHelp = parseArgs(["create", "--help"]);
+	assert.equal(createHelp.kind, "help");
+	if (createHelp.kind === "help") {
+		assert.match(createHelp.text, /--with-clone/);
+	}
+
 	const mainHelp = parseArgs(["--help"]);
 	assert.equal(mainHelp.kind, "help");
 	if (mainHelp.kind === "help") {
@@ -1850,6 +1881,10 @@ test("args parser handles globals, aliases, help and errors", () => {
 		assert.match(mainHelp.text, /fork options:/);
 		assert.match(mainHelp.text, /signin NAME/);
 		assert.match(mainHelp.text, /signin options:/);
+		assert.match(mainHelp.text, /enable-clone NAME/);
+		assert.match(mainHelp.text, /doctor \[NAME\]/);
+		assert.match(mainHelp.text, /--with-clone/);
+		assert.match(mainHelp.text, /--version REF/);
 		assert.match(mainHelp.text, /--force/);
 	}
 
@@ -1887,6 +1922,29 @@ test("args parser handles globals, aliases, help and errors", () => {
 	if (forkFlags.kind === "run") {
 		assert.equal(forkFlags.args.flags["claim-file"], "claim.txt");
 		assert.equal(forkFlags.args.flags.force, true);
+	}
+
+	const enableClone = parseArgs([
+		"enable-clone",
+		"kind-foam",
+		"--version",
+		"v0.2.0",
+	]);
+	assert.equal(enableClone.kind, "run");
+	if (enableClone.kind === "run") {
+		assert.equal(enableClone.args.flags.version, "v0.2.0");
+	}
+
+	const withClone = parseArgs(["create", "demo-openbot", "--with-clone"]);
+	assert.equal(withClone.kind, "run");
+	if (withClone.kind === "run") {
+		assert.equal(withClone.args.flags["with-clone"], true);
+	}
+
+	const doctor = parseArgs(["doctor"]);
+	assert.equal(doctor.kind, "run");
+	if (doctor.kind === "run") {
+		assert.deepEqual(doctor.args.positionals, []);
 	}
 
 	const unknownFlag = parseArgs(["create", "demo-openbot", "--bogus"]);

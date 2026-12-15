@@ -34,6 +34,24 @@ Initial TypeScript release. Replaces the bash prototype kept in `legacy/`.
   signed in and waiting until OpenBot is ready for a claim; a refused claim or
   timeout keeps a `fork --reidentify` copy and points to `signin` with a NEW
   claim instead of re-forking.
+- `enable-clone NAME [--version REF]`: prepares an existing machine for
+  agent-driven cloning: installs `boxd-openbot` and the packaged
+  `skills/openbot-clone/SKILL.md` for user `openbot` in `~/.local` and the
+  three agent skill folders, checks the account secret `OPENBOT_BOXD_API_KEY`,
+  reads its placeholder from the exec env (never printed), writes the mode-600
+  OpenBot drop-in with `OPENBOT_BOXD_API_KEY` and `NODE_EXTRA_CA_CERTS`, and
+  restarts OpenBot only when the drop-in changed (running chats are
+  interrupted). If the secret is missing it prints the one-time key+secret
+  commands and says to re-run. `create --with-clone` runs the same setup after
+  the OpenBot install.
+- `doctor [NAME] [--json]`: checks the clone setup inside a machine (CLI
+  version, skill files, `OPENBOT_BOXD_API_KEY`, `NODE_EXTRA_CA_CERTS` and CA
+  file, boxd reachable, egress change permitted, free machine slot) or on a
+  named machine from outside (CLI, skills, service drop-in, account secret),
+  printing ✓/✗ with a one-line fix and JSON `{checks:[{name,ok,detail,fix}]}`.
+- The `openbot-clone` skill starts with `doctor` and stops before asking for a
+  claim when any check fails; the skill is shipped in the npm package so the
+  CLI and skill match.
 - `bake NAME SNAPSHOT`: warns if the server is signed in, then saves a boxd
   snapshot to use as a template.
 - `status NAME`, `list`, `logs NAME [-n N]`, and `destroy NAME [-y]`.

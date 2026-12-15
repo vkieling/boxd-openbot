@@ -1,6 +1,7 @@
 import { flagBool, flagString } from "../args.js";
 import { displayUrl, errorMessage, installCommand, isValidMachineName, isValidServerName, isValidSnapshotRef, OPENBOT_STATUS_COMMAND, PROBE_OPENBOT_COMMAND, parseDuration, parseStatus, readClaim, redact, } from "../openbot.js";
 import { LABELS, SIZES, } from "../types.js";
+import { enableCloneForMachine, printEnableCloneDryRun, } from "./enable-clone.js";
 const SIZE_NAMES = Object.keys(SIZES);
 function isDeadStatus(status) {
     return (status === "failed" || status === "destroyed" || status === "destroying");
@@ -64,6 +65,7 @@ export async function run(ctx, args) {
     }
     const alwaysOn = flagBool(args, "always-on");
     const noCheckpoint = flagBool(args, "no-checkpoint");
+    const withClone = flagBool(args, "with-clone");
     const deleteAfterRaw = flagString(args, "delete-after");
     let deleteAfterSeconds;
     let deleteAfterCron;
@@ -203,6 +205,9 @@ export async function run(ctx, args) {
         dry(`boxd machine exec ${name} -- '${OPENBOT_STATUS_COMMAND}'`);
         if (!noCheckpoint) {
             dry(`boxd machine checkpoint save ${name} openbot-installed --json`);
+        }
+        if (withClone) {
+            printEnableCloneDryRun(dry, name);
         }
         printNextSteps("dry-run", hasClaim);
         return 0;
@@ -417,9 +422,14 @@ export async function run(ctx, args) {
             }
         }
     }
+    let cloneOk = true;
+    if (withClone) {
+        const cloneResult = await enableCloneForMachine(ctx, api, machine, {});
+        cloneOk = cloneResult.ok;
+    }
     out("");
     out(`Machine ${name} is ready${machine.url ? ` at ${displayUrl(machine.url)}` : ""}.`);
     printNextSteps("real", parsedStatus.signedIn);
-    return 0;
+    return cloneOk ? 0 : 1;
 }
 //# sourceMappingURL=create.js.map

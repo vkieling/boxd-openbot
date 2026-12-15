@@ -288,6 +288,35 @@ export function createBoxdApi(opts = {}) {
                 throw fail(`set egress allowlist for machine ${id}`, err);
             }
         },
+        async listSecrets() {
+            try {
+                const secrets = await client.secrets.list();
+                return secrets.map((secret) => ({
+                    name: secret.name,
+                    scope: secret.scope,
+                    domains: [...secret.domains],
+                    boundMachines: secret.boundMachines,
+                    replaceIn: [...secret.replaceIn],
+                }));
+            }
+            catch (err) {
+                throw fail("list secrets", err);
+            }
+        },
+        async getMachineLimit() {
+            try {
+                const limit = await client.orgs.getMachineLimit();
+                return {
+                    maxVms: limit.maxVms,
+                    vmCount: limit.vmCount,
+                    orgName: limit.orgName,
+                    isOwner: limit.isOwner,
+                };
+            }
+            catch (err) {
+                throw fail("get machine limit", err);
+            }
+        },
         async close() {
             try {
                 await client.close();

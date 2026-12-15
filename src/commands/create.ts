@@ -23,6 +23,10 @@ import {
 	type MachineSize,
 	SIZES,
 } from "../types.ts";
+import {
+	enableCloneForMachine,
+	printEnableCloneDryRun,
+} from "./enable-clone.ts";
 
 const SIZE_NAMES = Object.keys(SIZES);
 
@@ -111,6 +115,7 @@ export async function run(
 
 	const alwaysOn = flagBool(args, "always-on");
 	const noCheckpoint = flagBool(args, "no-checkpoint");
+	const withClone = flagBool(args, "with-clone");
 	const deleteAfterRaw = flagString(args, "delete-after");
 	let deleteAfterSeconds: number | undefined;
 	let deleteAfterCron: string | undefined;
@@ -287,6 +292,9 @@ export async function run(
 		dry(`boxd machine exec ${name} -- '${OPENBOT_STATUS_COMMAND}'`);
 		if (!noCheckpoint) {
 			dry(`boxd machine checkpoint save ${name} openbot-installed --json`);
+		}
+		if (withClone) {
+			printEnableCloneDryRun(dry, name);
 		}
 		printNextSteps("dry-run", hasClaim);
 		return 0;
@@ -548,10 +556,16 @@ export async function run(
 		}
 	}
 
+	let cloneOk = true;
+	if (withClone) {
+		const cloneResult = await enableCloneForMachine(ctx, api, machine, {});
+		cloneOk = cloneResult.ok;
+	}
+
 	out("");
 	out(
 		`Machine ${name} is ready${machine.url ? ` at ${displayUrl(machine.url)}` : ""}.`,
 	);
 	printNextSteps("real", parsedStatus.signedIn);
-	return 0;
+	return cloneOk ? 0 : 1;
 }

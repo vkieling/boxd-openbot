@@ -1,26 +1,27 @@
 #!/usr/bin/env node
 import { readFile } from "node:fs/promises";
-import { createRequire } from "node:module";
 import { createInterface } from "node:readline";
 import { parseArgs } from "./args.js";
 import { createBoxdApi } from "./boxd.js";
 import { run as runBake } from "./commands/bake.js";
 import { run as runCreate } from "./commands/create.js";
 import { run as runDestroy } from "./commands/destroy.js";
+import { run as runDoctor } from "./commands/doctor.js";
+import { run as runEnableClone } from "./commands/enable-clone.js";
 import { run as runFork } from "./commands/fork.js";
 import { run as runList } from "./commands/list.js";
 import { run as runLogs } from "./commands/logs.js";
 import { run as runSignin } from "./commands/signin.js";
 import { run as runStatus } from "./commands/status.js";
 import { errorMessage } from "./openbot.js";
-const require = createRequire(import.meta.url);
-const pkg = require("../package.json");
-const VERSION = pkg.version ?? "0.0.0";
+import { CLI_VERSION } from "./version.js";
 const AUTH_MESSAGE = "not authenticated: set BOXD_API_KEY or BOXD_TOKEN. Create a key with: boxd auth keys create boxd-openbot (or https://app.boxd.sh/keys), then export BOXD_API_KEY";
 const RUNNERS = {
     create: runCreate,
     fork: runFork,
     signin: runSignin,
+    "enable-clone": runEnableClone,
+    doctor: runDoctor,
     bake: runBake,
     status: runStatus,
     list: runList,
@@ -68,7 +69,7 @@ export async function main(argv = process.argv.slice(2)) {
         return 0;
     }
     if (parsed.kind === "version") {
-        process.stdout.write(`boxd-openbot ${VERSION}\n`);
+        process.stdout.write(`boxd-openbot ${CLI_VERSION}\n`);
         return 0;
     }
     if (parsed.kind === "error") {

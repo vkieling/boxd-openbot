@@ -1,13 +1,14 @@
 #!/usr/bin/env node
 
 import { readFile } from "node:fs/promises";
-import { createRequire } from "node:module";
 import { createInterface } from "node:readline";
 import { parseArgs } from "./args.ts";
 import { createBoxdApi } from "./boxd.ts";
 import { run as runBake } from "./commands/bake.ts";
 import { run as runCreate } from "./commands/create.ts";
 import { run as runDestroy } from "./commands/destroy.ts";
+import { run as runDoctor } from "./commands/doctor.ts";
+import { run as runEnableClone } from "./commands/enable-clone.ts";
 import { run as runFork } from "./commands/fork.ts";
 import { run as runList } from "./commands/list.ts";
 import { run as runLogs } from "./commands/logs.ts";
@@ -15,10 +16,7 @@ import { run as runSignin } from "./commands/signin.ts";
 import { run as runStatus } from "./commands/status.ts";
 import { errorMessage } from "./openbot.ts";
 import type { BoxdApi, CommandContext, Output } from "./types.ts";
-
-const require = createRequire(import.meta.url);
-const pkg = require("../package.json") as { version?: string };
-const VERSION = pkg.version ?? "0.0.0";
+import { CLI_VERSION } from "./version.ts";
 
 const AUTH_MESSAGE =
 	"not authenticated: set BOXD_API_KEY or BOXD_TOKEN. Create a key with: boxd auth keys create boxd-openbot (or https://app.boxd.sh/keys), then export BOXD_API_KEY";
@@ -33,6 +31,8 @@ const RUNNERS: Record<
 	create: runCreate,
 	fork: runFork,
 	signin: runSignin,
+	"enable-clone": runEnableClone,
+	doctor: runDoctor,
 	bake: runBake,
 	status: runStatus,
 	list: runList,
@@ -86,7 +86,7 @@ export async function main(
 		return 0;
 	}
 	if (parsed.kind === "version") {
-		process.stdout.write(`boxd-openbot ${VERSION}\n`);
+		process.stdout.write(`boxd-openbot ${CLI_VERSION}\n`);
 		return 0;
 	}
 	if (parsed.kind === "error") {

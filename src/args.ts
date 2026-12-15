@@ -36,7 +36,8 @@ const COMMAND_FLAGS: FlagSpec[] = [
 const createHelp = `Usage: boxd-openbot create NAME [--size 1x4|2x8|4x16|8x32]
                                [--from-snapshot SNAP]
                                [--claim-file PATH | --claim-env VAR] [--always-on]
-                               [--delete-after DUR|CRON] [--no-checkpoint] [--dry-run]
+                               [--delete-after DUR|CRON] [--no-checkpoint]
+                               [--with-clone] [--dry-run]
 
 Creates a boxd machine labeled app=openbot and created-by=boxd-openbot, waits
 up to 120 s for it to be running, takes a 'pre-openbot' checkpoint, installs
@@ -64,10 +65,65 @@ takes an 'openbot-installed' checkpoint, and prints next steps (ssh +
                             or at a UTC cron time. Irreversible.
   --no-checkpoint           Skip the pre-openbot and openbot-installed
                             checkpoints.
+  --with-clone              After installing OpenBot, run the enable-clone
+                            setup on the new machine (CLI and skill for user
+                            openbot, OPENBOT_BOXD_API_KEY secret check and
+                            drop-in, OpenBot restart; running chats are
+                            interrupted).
   --dry-run                 Print the commands instead of running them.
 
 Claims come from the OpenBot desktop app: Add server -> Other options -> New
 server on another computer. They work once and expire after 15 minutes.`;
+
+const enableCloneHelp = `Usage: boxd-openbot enable-clone NAME [--version REF] [--dry-run]
+
+Prepares an existing boxd machine so an OpenBot agent on it can clone this
+server with \`boxd-openbot fork --reidentify\` and the openbot-clone skill:
+  a. installs boxd-openbot for user openbot in ~/.local from
+     https://github.com/vkieling/boxd-openbot/archive/<REF>.tar.gz and copies
+     skills/openbot-clone/SKILL.md from the installed package to
+     ~/.claude/skills, ~/.codex/skills and ~/.agents/skills;
+  b. checks that the account secret OPENBOT_BOXD_API_KEY exists with
+     secrets.list(); if it does not, it still does (a), prints the exact
+     one-time commands to create the key and secret, and says to re-run
+     enable-clone afterwards;
+  c. reads the secret placeholder from the machine's exec environment
+     ($OPENBOT_BOXD_API_KEY as user boxd; never printed) and writes the systemd
+     drop-in /etc/systemd/system/openbot.service.d/boxd-key.conf (mode 600)
+     with Environment=OPENBOT_BOXD_API_KEY=<placeholder> and
+     Environment=NODE_EXTRA_CA_CERTS=/usr/local/share/ca-certificates/boxd-egress.crt;
+  d. runs systemctl daemon-reload and restarts OpenBot only if the drop-in
+     changed; running chats are interrupted.
+
+REF is a commit SHA or tag (default: main). The CLI tarball and the packaged
+skill come from the same REF, so the installed CLI and skill match.
+
+  --version REF  Git ref for the CLI tarball and packaged skill (default: main;
+                 a commit SHA or tag).
+  --dry-run      Print the steps and remote commands without calling boxd.
+
+One-time setup on your computer when the secret is missing:
+  boxd auth keys create openbot-clone --expires-in-secs=86400
+  boxd env set OPENBOT_BOXD_API_KEY --secret --domains boxd.sh,*.boxd.sh --scope private`;
+
+const doctorHelp = `Usage: boxd-openbot doctor [NAME] [--json]
+
+Checks whether this machine is ready for the agent-driven clone.
+Inside a boxd machine (no NAME; reads /etc/boxd/vm_name), checks as the current
+user: CLI version, skill files in ~/.claude/skills, ~/.codex/skills and
+~/.agents/skills, OPENBOT_BOXD_API_KEY in the environment, NODE_EXTRA_CA_CERTS
+set with its file present, boxd reachable (getMachine(self)), egress changes
+permitted (no-op setEgressAllow(self, current)), and a free machine slot
+(using the org machine limit when available, otherwise counting machines and
+warning that you may hit the org limit).
+With NAME from outside, checks the machine over exec as user openbot: CLI
+version, skill files and the OpenBot service drop-in containing both
+Environment keys, plus the account secret OPENBOT_BOXD_API_KEY with
+secrets.list().
+
+Prints a ✓/✗ list with a one-line fix for each ✗. With --json prints
+{checks:[{name,ok,detail,fix}]}. Exits 0 when every check passes and 1
+otherwise.`;
 
 const forkHelp = `Usage: boxd-openbot fork SRC NEW [--delete-after DUR] [--claim-file PATH | --claim-env VAR] [--reidentify] [--force] [--dry-run]
 
@@ -233,6 +289,12 @@ export const COMMANDS: CommandSpec[] = [
 				takesValue: false,
 				description: "Skip the pre-openbot and openbot-installed checkpoints",
 			},
+			{
+				name: "with-clone",
+				takesValue: false,
+				description:
+					"Run the enable-clone setup on the new machine after installing OpenBot",
+			},
 		],
 		help: createHelp,
 	},
@@ -303,6 +365,38 @@ export const COMMANDS: CommandSpec[] = [
 			},
 		],
 		help: signinHelp,
+	},
+	{
+		name: "enable-clone",
+		aliases: [],
+		usage: "boxd-openbot enable-clone NAME [--version REF]",
+		summary:
+			"Prepare a machine for agent-driven cloning with the openbot-clone skill",
+		minPositionals: 1,
+		maxPositionals: 1,
+		positionalNames: ["NAME"],
+		flags: [
+			...COMMAND_FLAGS,
+			{
+				name: "version",
+				takesValue: true,
+				valueName: "REF",
+				description:
+					"Git ref for the CLI tarball and packaged skill (default: main; a commit SHA or tag)",
+			},
+		],
+		help: enableCloneHelp,
+	},
+	{
+		name: "doctor",
+		aliases: [],
+		usage: "boxd-openbot doctor [NAME]",
+		summary: "Check clone setup inside a boxd machine or on a named machine",
+		minPositionals: 0,
+		maxPositionals: 1,
+		positionalNames: ["NAME"],
+		flags: [...COMMAND_FLAGS],
+		help: doctorHelp,
 	},
 	{
 		name: "bake",
@@ -393,6 +487,9 @@ Commands:
                           Fork a machine as another OpenBot server
   signin NAME [--claim-file PATH | --claim-env VAR]
                           Sign in an installed, not-signed-in OpenBot server with a one-time claim
+  enable-clone NAME [--version REF]
+                          Prepare NAME for agent-driven cloning (CLI and skill for openbot, secret drop-in)
+  doctor [NAME]           Check clone setup inside a boxd machine or on NAME from outside
   bake NAME SNAP          Save an installed (ideally not signed-in) server as a reusable snapshot
   status NAME             Show the boxd machine status and \`sudo openbot status\`
   list                    List machines labeled app=openbot
@@ -413,7 +510,11 @@ create options:
   --always-on               Set auto-suspend and auto-hibernate timeouts to 0 (higher cost)
   --delete-after DUR|CRON   Destroy the machine after DUR (e.g. 2h, 7d) or at a UTC cron time
   --no-checkpoint           Skip the pre-openbot and openbot-installed checkpoints
+  --with-clone              After installing OpenBot, prepare the machine for agent-driven cloning
   --dry-run                 Print the commands instead of running them
+
+enable-clone options:
+  --version REF             Git ref for the CLI tarball and packaged skill (default: main; a commit SHA or tag)
 
 fork options:
   --delete-after DUR        Destroy the fork after DUR (e.g. 2h, 7d)
@@ -434,6 +535,8 @@ Examples:
   boxd-openbot create my-openbot-2 --from-snapshot openbot-template
   boxd-openbot fork my-openbot my-openbot-2
   boxd-openbot signin my-openbot --claim-file ~/.config/openbot/claim
+  boxd-openbot enable-clone my-openbot
+  boxd-openbot doctor my-openbot
   boxd-openbot list
   boxd-openbot status my-openbot
   boxd-openbot logs my-openbot -n 50

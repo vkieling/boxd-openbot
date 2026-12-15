@@ -8,8 +8,12 @@ import {
 	type ExecOutput,
 	type ForkMachineParams,
 	type MachineInfo,
+	type MachineLimitInfo,
+	type SecretInfo,
 	SIZES,
 } from "../src/types.ts";
+
+type FakeSecret = SecretInfo | string;
 
 export interface Call {
 	method: string;
@@ -32,6 +36,8 @@ function sizeMemoryBytes(memory: string): number {
 export class FakeBoxd implements BoxdApi {
 	readonly machines = new Map<string, MachineInfo>();
 	readonly egressAllow = new Map<string, string[]>();
+	readonly secrets: FakeSecret[] = [];
+	machineLimit: MachineLimitInfo | null = null;
 	readonly calls: Call[] = [];
 	readonly checkpoints: ArtifactRecord[] = [];
 	readonly snapshots: ArtifactRecord[] = [];
@@ -223,6 +229,32 @@ export class FakeBoxd implements BoxdApi {
 		const next = [...entries];
 		this.egressAllow.set(machine.id, next);
 		return [...next];
+	}
+
+	async listSecrets(): Promise<SecretInfo[]> {
+		this.record("listSecrets", []);
+		return this.secrets.map((secret) => {
+			if (typeof secret === "string") {
+				return { name: secret };
+			}
+			return {
+				...secret,
+				...(secret.domains !== undefined
+					? { domains: [...secret.domains] }
+					: {}),
+				...(secret.replaceIn !== undefined
+					? { replaceIn: [...secret.replaceIn] }
+					: {}),
+			};
+		});
+	}
+
+	async getMachineLimit(): Promise<MachineLimitInfo> {
+		this.record("getMachineLimit", []);
+		if (this.machineLimit === null) {
+			throw new Error("machine limit is not available");
+		}
+		return { ...this.machineLimit };
 	}
 
 	async close(): Promise<void> {

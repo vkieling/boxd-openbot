@@ -172,7 +172,9 @@ stopped or offline and its identity backup at
 
 | Command | What it does |
 | --- | --- |
-| `create NAME [--size 1x4\|2x8\|4x16\|8x32] [--from-snapshot SNAP] [--claim-file PATH \| --claim-env VAR] [--always-on] [--delete-after DUR\|CRON] [--no-checkpoint] [--dry-run]` | Create a machine, install OpenBot, save checkpoints, print next steps |
+| `create NAME [--size 1x4\|2x8\|4x16\|8x32] [--from-snapshot SNAP] [--claim-file PATH \| --claim-env VAR] [--always-on] [--delete-after DUR\|CRON] [--no-checkpoint] [--with-clone] [--dry-run]` | Create a machine, install OpenBot, save checkpoints, print next steps. `--with-clone` then runs the enable-clone setup on the new machine |
+| `enable-clone NAME [--version REF] [--dry-run]` | Prepare an existing machine for agent-driven cloning: install `boxd-openbot` and the packaged skill for user `openbot` in `~/.local` and the three skill folders; check the account secret `OPENBOT_BOXD_API_KEY`; read its placeholder from the machine's exec env (never printed); write `/etc/systemd/system/openbot.service.d/boxd-key.conf` (mode 600) with the placeholder and boxd's egress CA; restart OpenBot only if the drop-in changed (running chats are interrupted). `REF` is a commit SHA or tag for the tarball and packaged skill (default `main`) |
+| `doctor [NAME] [--json]` | Check clone setup. Inside a boxd machine (no NAME; reads `/etc/boxd/vm_name`): CLI version, skill files, `OPENBOT_BOXD_API_KEY` and `NODE_EXTRA_CA_CERTS` in env with the CA file, boxd reachable, egress change allowed (no-op `setEgressAllow`), and a free machine slot. With NAME from outside: CLI, skill files, service drop-in with both keys, and the account secret. Prints ✓/✗ with a one-line fix each; exit 0 only when all pass |
 | `fork SRC NEW [--delete-after DUR] [--claim-file PATH \| --claim-env VAR] [--reidentify] [--force] [--dry-run]` | Without `--reidentify`, check OpenBot on SRC (refuse a signed-in server unless `--force`), fork the machine, optionally sign the fork in with a claim, print next steps. With `--reidentify` (requires a claim), clone a signed-in server, agents included, into a separately registered server: fork with OpenBot blocked, reset the copy's identity and machine-id, restore egress, restart OpenBot, wait until it is ready for a claim, sign in, verify both |
 | `signin NAME [--claim-file PATH \| --claim-env VAR] [--dry-run]` | Sign an installed, not-signed-in OpenBot server in with a one-time claim. Refuses an already signed-in server (`sudo openbot logout` is not done automatically), waits until `sudo openbot status` is ready for a claim (`Account: signed out`, `Server: unconfigured`, 3 polls), logs in with the claim on stdin, verifies. Use with a NEW claim to finish a `fork --reidentify` copy whose sign-in is missing |
 | `bake NAME SNAP [--dry-run]` | Check OpenBot on the machine, warn if signed in, save a snapshot as `SNAP` |
@@ -194,7 +196,9 @@ Flags:
 | `--reidentify` | `fork`: clone a signed-in server, agents included, into a separately registered server. Requires `--claim-file` or `--claim-env`. Temporarily blocks OpenBot on the source (about 1 s offline), resets the copy's copied identity and machine-id, restores egress, restarts OpenBot, waits until the copy is ready for a claim, signs the copy in with the claim, and verifies both servers. If the copy is not ready or the claim fails, use `signin NEW` with a NEW claim; do not fork again |
 | `--force` | `fork`: without `--reidentify`, fork a source machine that is signed in to OpenBot (or whose OpenBot status could not be determined) anyway; the fork copies the signed-in server identity |
 | `--no-checkpoint` | `create`: skip the `pre-openbot` and `openbot-installed` checkpoints |
-| `--dry-run` | Check local inputs and print what would run instead of calling boxd; the claim shows as `<redacted>` |
+| `--with-clone` | `create`: after the normal OpenBot install, run the same setup as `enable-clone NAME` on the new machine (CLI and skill for `openbot`, secret placeholder drop-in, restart OpenBot; running chats are interrupted) |
+| `--version <ref>` | `enable-clone`: git ref for the CLI tarball (`https://github.com/vkieling/boxd-openbot/archive/<REF>.tar.gz`) and the packaged skill; default `main`, or a commit SHA/tag |
+| `--dry-run` | Check local inputs and print what would run instead of calling boxd; the claim shows as `<redacted>` and the clone placeholder is `<placeholder>` |
 | `--json` | `status` and `list`: print JSON instead of text. `status --json` returns the machine fields plus the parsed OpenBot status |
 | `-y`, `--yes` | `destroy`: skip the confirmation; required when stdin is not a terminal |
 | `-n <lines>` | `logs`: number of journal lines, 1 to 100000 (default 100) |
@@ -228,6 +232,9 @@ Flags:
 | `fork` on a signed-in server (or when its OpenBot status cannot be determined) without `--reidentify` or `--force` | refused; nothing is forked; the error points to `bake` + `create --from-snapshot`, `--reidentify` with a claim, or `--force` |
 | `fork --reidentify` without a claim | refused before calling boxd; pass `--claim-file` or `--claim-env` |
 | `fork --reidentify` fails after the fork (cleanup, egress restore, restart) | the copy stays with OpenBot stopped or offline for inspection; the error prints the identity backup at `/var/lib/openbot/identity-from-SRC` and how to destroy the copy; the source's egress is restored |
+| `enable-clone` without the `OPENBOT_BOXD_API_KEY` secret | still installs the CLI and skill, prints the exact one-time `boxd auth keys create` and `boxd env set` commands, and says to re-run `enable-clone` once the secret exists |
+| `enable-clone` secret exists but the machine's exec env has no placeholder | explains that boxd injects secret placeholders at exec time (so machine age is not the cause); check the secret is private for the org, the machine is private (not shared), and the secret is named `OPENBOT_BOXD_API_KEY`, then re-run |
+| `doctor` reports ✗ | prints a one-line fix for each failed check (for example `run \`boxd-openbot enable-clone NAME\` on your computer` or the one-time key+secret commands); the skill stops before asking for a claim until every check passes |
 | Claim refused / server not ready for a claim | do not re-fork or destroy the copy: check `boxd-openbot status NEW`, get a NEW claim, and run `boxd-openbot signin NEW --claim-file PATH` (or `--claim-env VAR`). For a `fork --reidentify` copy only the sign-in is missing; a claim sent while OpenBot was loading/error is one-time and needs a replacement |
 | OpenBot's installer fails | `create` stops with the installer's output. The machine stays; the error prints how to inspect it, destroy it, and roll back to `pre-openbot` when that checkpoint was saved |
 | `sudo openbot status` fails after the install | `create` fails with the command's output; the machine stays, with the rollback hint when a `pre-openbot` checkpoint was saved |
@@ -324,31 +331,77 @@ own OpenBot server (agents, chats and files included) into a new, separately
 registered server with `boxd-openbot fork --reidentify`, signing the copy in
 with a one-time claim from OpenBot's `create_server_install_command` tool.
 You approve that tool call once in the chat; you never copy the claim yourself.
-
-Install it on the VM for the user `openbot`, in the skill folders of the agent
-CLIs that OpenBot runs (Claude Code reads `~/.claude/skills`, Codex
-`~/.codex/skills`, others `~/.agents/skills`):
-
-```bash
-sudo -u openbot -H bash -c '
-for d in .claude/skills .codex/skills .agents/skills; do
-  mkdir -p ~/$d/openbot-clone
-  curl -fsSL https://raw.githubusercontent.com/vkieling/boxd-openbot/main/skills/openbot-clone/SKILL.md \
-    -o ~/$d/openbot-clone/SKILL.md
-done'
-```
+The skill is shipped inside the npm package and copied from the installed
+package, so the CLI and skill always come from the same ref.
 
 The clone changes the machine's egress, which the machine's own boxd
-credential may not do. Give OpenBot a key that the machine only sees as a
-placeholder, once:
+credential may not do. Set up the key and secret once on your computer:
 
 ```bash
-# On your computer: a key, stored as a secret bound to boxd.sh
 boxd auth keys create openbot-clone --expires-in-secs=86400   # copy the key
 boxd env set OPENBOT_BOXD_API_KEY --secret --domains boxd.sh,*.boxd.sh --scope private
 # (asks for the value in a terminal)
+```
 
-# On the machine (ssh NAME.boxd): pass the placeholder and boxd's egress CA to OpenBot
+Then run `enable-clone` on an existing machine, or create a new one with
+`--with-clone`:
+
+```bash
+boxd-openbot enable-clone my-openbot
+# or, when creating the machine:
+boxd-openbot create my-openbot --with-clone
+```
+
+`enable-clone` (and `create --with-clone`) does the rest on the machine via
+exec as user `openbot`: installs `boxd-openbot` in `~/.local` and copies the
+packaged `SKILL.md` into `~/.claude/skills`, `~/.codex/skills` and
+`~/.agents/skills` (the agent CLIs OpenBot runs read those folders); checks
+that the account secret `OPENBOT_BOXD_API_KEY` exists with `secrets.list()`;
+reads its placeholder from the machine's exec environment (`$OPENBOT_BOXD_API_KEY`
+as user boxd, never printed); writes the OpenBot service drop-in
+`/etc/systemd/system/openbot.service.d/boxd-key.conf` (mode 600) with
+`Environment=OPENBOT_BOXD_API_KEY=<placeholder>` and
+`Environment=NODE_EXTRA_CA_CERTS=/usr/local/share/ca-certificates/boxd-egress.crt`;
+and restarts OpenBot only if the drop-in changed (running chats are
+interrupted). If the secret is missing it still installs the CLI and skill,
+prints the one-time key+secret commands above, and says to re-run
+`enable-clone`. The installed CLI and skill match the `--version REF` you pass
+(default `main`, or a commit SHA/tag).
+
+The skill's step 0 runs `~/.local/bin/boxd-openbot doctor` before asking for a
+claim; if any check fails it stops and prints the one-line fixes. From outside
+you can run `boxd-openbot doctor my-openbot` for the same check over exec, or
+`boxd-openbot doctor` inside the machine as the `openbot` user; `--json` prints
+`{checks:[{name,ok,detail,fix}]}` and the exit code is 0 only when all pass.
+
+The agent pastes the claim into one shell command, so the claim stays in that
+agent's tool history, as with OpenBot's own "Install from a chat". It stops
+working after one use or 15 minutes.
+
+<details>
+<summary>What <code>enable-clone NAME</code> does (manual recipe)</summary>
+
+The CLI installs `boxd-openbot` and the skill from the same ref for user
+`openbot`:
+
+```bash
+sudo -u openbot -H bash -c '
+mkdir -p ~/.local
+npm install -g --prefix ~/.local --no-audit --no-fund \
+  https://github.com/vkieling/boxd-openbot/archive/main.tar.gz
+pkg="$HOME/.local/lib/node_modules/boxd-openbot"
+for d in .claude/skills .codex/skills .agents/skills; do
+  mkdir -p "$HOME/$d/openbot-clone"
+  install -m 644 "$pkg/skills/openbot-clone/SKILL.md" "$HOME/$d/openbot-clone/SKILL.md"
+done'
+```
+
+Then, once the secret `OPENBOT_BOXD_API_KEY` exists, it reads the placeholder
+from the machine's exec environment as user boxd and passes it and boxd's
+egress CA to OpenBot in a mode-600 systemd drop-in:
+
+```bash
+# On the machine (ssh NAME.boxd), as a user that can sudo:
 sudo install -d /etc/systemd/system/openbot.service.d
 printf '[Service]\nEnvironment=OPENBOT_BOXD_API_KEY=%s\nEnvironment=NODE_EXTRA_CA_CERTS=/usr/local/share/ca-certificates/boxd-egress.crt\n' \
   "$OPENBOT_BOXD_API_KEY" | sudo tee /etc/systemd/system/openbot.service.d/boxd-key.conf >/dev/null
@@ -356,9 +409,11 @@ sudo chmod 600 /etc/systemd/system/openbot.service.d/boxd-key.conf
 sudo systemctl daemon-reload && sudo systemctl restart openbot
 ```
 
-The agent pastes the claim into one shell command, so the claim stays in that
-agent's tool history, as with OpenBot's own "Install from a chat". It stops
-working after one use or 15 minutes.
+Run OpenBot's restart only when the drop-in changed; running chats are
+interrupted. The placeholder is never printed (the real key never enters the
+machine; boxd swaps it in for requests to `boxd.sh` and `*.boxd.sh`).
+
+</details>
 
 ## License
 

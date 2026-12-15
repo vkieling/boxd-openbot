@@ -11,19 +11,15 @@ Clone this OpenBot server (agents, chats and files included) into a new, separat
 
 ## What happens
 
-`boxd-openbot fork --reidentify` briefly limits this machine's internet access to boxd only (~1 second; your own model connection may blip), live-forks the VM, then restores this machine. The copy is wiped of its OpenBot identity offline and signed in with a new claim. On the copy, the CLI restores internet, restarts OpenBot and waits until `openbot status` shows signed out and unconfigured for 3 stable polls before sending the claim, then verifies both servers. The live fork also copies the running agent turn and CLI process into the copy; the CLI detects that and exits there, and the copy's OpenBot is restarted and signed in as the new server. The copy has copies of all agents, chats and files.
+The user first runs `boxd-openbot enable-clone <this machine>` (or creates the machine with `boxd-openbot create <name> --with-clone`), which installs the CLI and this skill for user `openbot` and writes the OpenBot service drop-in for the `OPENBOT_BOXD_API_KEY` secret placeholder and boxd's egress CA. `boxd-openbot fork --reidentify` briefly limits this machine's internet access to boxd only (~1 second; your own model connection may blip), live-forks the VM, then restores this machine. The copy is wiped of its OpenBot identity offline and signed in with a new claim. On the copy, the CLI restores internet, restarts OpenBot and waits until `openbot status` shows signed out and unconfigured for 3 stable polls before sending the claim, then verifies both servers. The live fork also copies the running agent turn and CLI process into the copy; the CLI detects that and exits there, and the copy's OpenBot is restarted and signed in as the new server. The copy has copies of all agents, chats and files.
 
 If the copy never becomes ready for a claim or the claim login fails, the copy is **kept** with its old identity removed and only the sign-in missing. Do not fork again and do not destroy it: check its state and finish with `boxd-openbot signin NEW --claim-file …` using ONE new claim.
 
 ## Workflow
 
+0. **Check the clone setup first.** Run `$HOME/.local/bin/boxd-openbot doctor` (that is `~/.local/bin/boxd-openbot doctor`). If `boxd-openbot` itself is missing, stop and tell the user to run `boxd-openbot enable-clone <this machine>` from their computer (the machine name is `hostname`). If any doctor check fails, **STOP before calling `create_server_install_command`**: do not ask for a claim that cannot be used, and tell the user exactly what is missing and the fix lines doctor printed. Only continue when every check passes.
 1. **Confirm the new server name.** If the user did not give one, ask. `NEW` must be 6–32 characters of letters, digits, `.`, `_`, `-`, start and end with a letter or digit.
-2. **Install the CLI** if `~/.local/bin/boxd-openbot` is missing. npm may warn that it skipped the install script of `protobufjs`; that is harmless.
-
-```bash
-npm install -g --prefix ~/.local https://github.com/vkieling/boxd-openbot/archive/refs/heads/main.tar.gz
-```
-
+2. **Do not install anything by hand.** The CLI, the skill and the OpenBot service drop-in are installed for user `openbot` by `boxd-openbot enable-clone <this machine>` (or `boxd-openbot create <name> --with-clone`) from the user's computer. If doctor reports the CLI or skill missing, point the user to that command and stop; never ask for a claim until doctor passes.
 3. **Check the machine limit, name and any existing copy.** Note the original machine name with `hostname`. Run `boxd machine list`. If the org is at its machine limit (2 machines without a payment method), stop and tell the user clearly that there is no room for another server. Never touch other machines.
    - If `NEW` already exists in the list, **always run `boxd-openbot status NEW` first** before asking for another claim.
    - If `NEW` is the unfinished copy (its OpenBot is signed out/unconfigured, or loading/error, and the earlier fork output said its old identity was removed and only the sign-in is missing), **never fork again**: go to step 6 (sign-in recovery) and get ONE new claim with `create_server_install_command` for `NEW`.
