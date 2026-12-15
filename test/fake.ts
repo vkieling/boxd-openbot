@@ -31,6 +31,7 @@ function sizeMemoryBytes(memory: string): number {
 
 export class FakeBoxd implements BoxdApi {
 	readonly machines = new Map<string, MachineInfo>();
+	readonly egressAllow = new Map<string, string[]>();
 	readonly calls: Call[] = [];
 	readonly checkpoints: ArtifactRecord[] = [];
 	readonly snapshots: ArtifactRecord[] = [];
@@ -100,6 +101,7 @@ export class FakeBoxd implements BoxdApi {
 					: "standalone",
 		};
 		this.machines.set(id, machine);
+		this.egressAllow.set(id, []);
 		return copyMachine(machine);
 	}
 
@@ -132,6 +134,7 @@ export class FakeBoxd implements BoxdApi {
 		this.record("deleteMachine", [id]);
 		const machine = this.resolve(id);
 		this.machines.delete(machine.id);
+		this.egressAllow.delete(machine.id);
 	}
 
 	async forkMachine(
@@ -158,6 +161,7 @@ export class FakeBoxd implements BoxdApi {
 			source: `fork/${source.name}`,
 		};
 		this.machines.set(newId, fork);
+		this.egressAllow.set(newId, [...(this.egressAllow.get(source.id) ?? [])]);
 		return copyMachine(fork);
 	}
 
@@ -205,6 +209,20 @@ export class FakeBoxd implements BoxdApi {
 	): Promise<void> {
 		this.record("setIdleTimeouts", [id, t]);
 		this.resolve(id);
+	}
+
+	async getEgressAllow(id: string): Promise<string[]> {
+		this.record("getEgressAllow", [id]);
+		const machine = this.resolve(id);
+		return [...(this.egressAllow.get(machine.id) ?? [])];
+	}
+
+	async setEgressAllow(id: string, entries: string[]): Promise<string[]> {
+		this.record("setEgressAllow", [id, entries]);
+		const machine = this.resolve(id);
+		const next = [...entries];
+		this.egressAllow.set(machine.id, next);
+		return [...next];
 	}
 
 	async close(): Promise<void> {

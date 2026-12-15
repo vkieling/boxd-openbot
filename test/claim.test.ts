@@ -472,3 +472,113 @@ test("fork refuses a signed-in source with a claim without sending or printing t
 	assertNoSecret(allOutput(ctx));
 	assertNoSecret(fake.calls.map((call) => JSON.stringify(call.args)));
 });
+
+test("fork --reidentify sends the claim only on stdin to the copy's id", async () => {
+	const fake = new FakeBoxd();
+	const source = await seedMachine(fake, "source-one");
+	const observed: Array<{ id: string; command: string; stdin?: string }> = [];
+	fake.onExec = (id: string, command: string, stdin?: string): ExecOutput => {
+		observed.push({ id, command, stdin });
+		if (command.includes("OPENBOT_REIDENTIFY")) {
+			return ok(STATUS_SIGNED_OUT);
+		}
+		if (command.includes("login --claim")) {
+			return {
+				stdout: `saw ${stdin ?? ""}`,
+				stderr: `note ${stdin ?? ""}`,
+				exitCode: 0,
+			};
+		}
+		if (command === OPENBOT_STATUS_COMMAND) {
+			return ok(STATUS_SIGNED_IN);
+		}
+		return ok();
+	};
+	const ctx = makeContext({ fake, env: { X: SECRET } });
+
+	const code = await runFork(
+		ctx,
+		parsed("fork", "source-one", "new-one", "--reidentify", "--claim-env", "X"),
+	);
+	assert.equal(code, 0);
+	const copy = [...fake.machines.values()].find(
+		(machine) => machine.name === "new-one",
+	);
+	assert.ok(copy);
+	assert.notEqual(copy.id, source.id);
+	assertNoSecret(allOutput(ctx));
+	assertNoSecret(fake.calls.map((call) => JSON.stringify(call.args)));
+	assert.match(allOutput(ctx).join("\n"), /<redacted>/);
+
+	const login = observed.find((entry) =>
+		entry.command.includes("login --claim"),
+	);
+	assert.ok(login);
+	assert.equal(login.id, copy.id);
+	assert.notEqual(login.id, source.id);
+	assert.equal(
+		login.command,
+		"sudo -u openbot -H openbot login --claim --name new-one",
+	);
+	assert.equal(login.stdin, `${SECRET}\n`);
+	const loginCall = fake.calls.find(
+		(call) =>
+			call.method === "exec" &&
+			typeof call.args[1] === "string" &&
+			(call.args[1] as string).includes("login --claim"),
+	);
+	assert.ok(loginCall);
+	assert.equal(loginCall.args[0], copy.id);
+	const meta = loginCall.args[2] as Record<string, unknown>;
+	assert.equal(meta.stdinLength, `${SECRET}\n`.length);
+	assert.equal("stdin" in meta, false);
+
+	const cleanup = observed.find((entry) =>
+		entry.command.includes("OPENBOT_REIDENTIFY"),
+	);
+	assert.ok(cleanup);
+	assert.equal(cleanup.id, copy.id);
+	assert.equal(cleanup.stdin, undefined);
+	assert.equal(cleanup.command.includes(SECRET), false);
+	// The offline logout runs before the identity files are moved aside.
+	assert.ok(
+		cleanup.command.indexOf("openbot logout") <
+			cleanup.command.indexOf("openbot-team-server-v2.json"),
+	);
+
+	const statusEntries = observed.filter(
+		(entry) => entry.command === OPENBOT_STATUS_COMMAND,
+	);
+	assert.ok(statusEntries.some((entry) => entry.id === copy.id));
+	assert.ok(statusEntries.some((entry) => entry.id === source.id));
+	for (const entry of observed) {
+		assert.equal(entry.command.includes(SECRET), false);
+		if (entry !== login) {
+			assert.equal(entry.stdin, undefined);
+		}
+	}
+});
+
+test("fork --reidentify dry-run with --claim-file redacts the value", async () => {
+	const ctx = makeContext({
+		dryRun: true,
+		files: { "claim.txt": `${SECRET}\n` },
+	});
+	const code = await runFork(
+		ctx,
+		parsed(
+			"fork",
+			"a-openbot",
+			"b-openbot",
+			"--reidentify",
+			"--claim-file",
+			"claim.txt",
+			"--dry-run",
+		),
+	);
+	assert.equal(code, 0);
+	assert.equal(ctx.boxdCalls, 0);
+	assertNoSecret(allOutput(ctx));
+	assert.match(ctx.out.join("\n"), /<redacted>/);
+	assert.match(ctx.out.join("\n"), /login --claim --name b-openbot/);
+});

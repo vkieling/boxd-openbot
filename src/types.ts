@@ -75,6 +75,13 @@ export interface BoxdApi {
 		id: string,
 		t: { suspendSeconds: number; hibernateSeconds: number },
 	): Promise<void>;
+	/** Current egress allowlist; [] means unrestricted. */
+	getEgressAllow(id: string): Promise<string[]>;
+	/**
+	 * Replace the egress allowlist. [] clears it (unrestricted), ["none"] blocks
+	 * everything. Forks inherit it. Takes effect within a second.
+	 */
+	setEgressAllow(id: string, entries: string[]): Promise<string[]>;
 	close(): Promise<void>;
 }
 

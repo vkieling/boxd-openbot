@@ -1,6 +1,54 @@
+import { hostname } from "node:os";
 import { flagBool, flagString } from "../args.js";
 import { displayUrl, errorMessage, isValidMachineName, isValidServerName, OPENBOT_STATUS_COMMAND, parseDuration, parseStatus, readClaim, redact, } from "../openbot.js";
 import { LABELS, } from "../types.js";
+/** Injectable environment hooks for tests. */
+export const deps = {
+    hostname: () => hostname(),
+};
+/** Allowlist that blocks OpenBot but keeps boxd reachable. */
+export const BOXD_ONLY = ["boxd.sh", "*.boxd.sh"];
+/** BOXD_ONLY plus the host of BOXD_BASE_URL / BOXD_API_URL when set. */
+export function boxdOnlyEgress(env) {
+    const entries = [...BOXD_ONLY];
+    for (const key of ["BOXD_BASE_URL", "BOXD_API_URL"]) {
+        const raw = env[key];
+        if (!raw) {
+            continue;
+        }
+        let host = "";
+        try {
+            host = new URL(raw).hostname;
+        }
+        catch {
+            const first = raw.replace(/^[a-z]+:\/\//i, "").split(/[/:?#]/, 1)[0];
+            host = first ? first.toLowerCase() : "";
+        }
+        if (host && !entries.includes(host)) {
+            entries.push(host);
+        }
+    }
+    return entries;
+}
+/** One root exec script that moves the copied OpenBot identity files aside. */
+export function reidentifyCleanupScript(src) {
+    const lines = [
+        // The copy can't reach OpenBot (boxd-only egress), so this logout only
+        // clears local state; it can't revoke the source's session. It also
+        // needs the running server, which the live fork copied.
+        'set -eu; systemctl start openbot; i=0; while [ "$i" -lt 60 ] && ! openbot status >/dev/null 2>&1; do i=$((i + 1)); sleep 1; done; timeout 60 openbot logout >/dev/null 2>&1 || true',
+        "systemctl stop openbot",
+        "D=/var/lib/openbot/.config/OpenBot",
+        `B=/var/lib/openbot/identity-from-${src}`,
+        "install -d -o openbot -g openbot -m 700 $B",
+        'if [ -e "$D/openbot-team-server-v2.json" ]; then mv -f "$D/openbot-team-server-v2.json" "$B/openbot-team-server-v2.json"; fi',
+        'if [ -e "$D/openbot-central-auth-v1.bin" ]; then mv -f "$D/openbot-central-auth-v1.bin" "$B/openbot-central-auth-v1.bin"; fi',
+        'if [ -e "$D/openbot-analytics-install-id-v1.json" ]; then mv -f "$D/openbot-analytics-install-id-v1.json" "$B/openbot-analytics-install-id-v1.json"; fi',
+        "rm -f /etc/machine-id /var/lib/dbus/machine-id; systemd-machine-id-setup; ln -sf /etc/machine-id /var/lib/dbus/machine-id; systemctl restart systemd-journald",
+        'systemctl start openbot; ok=0; i=0; while [ "$i" -lt 60 ]; do if status=$(openbot status 2>/dev/null); then ok=1; break; fi; i=$((i + 1)); sleep 1; done; [ "$ok" -eq 1 ] || { echo "openbot status did not answer within 60 seconds" >&2; exit 1; }; printf \'%s\\n\' "$status"; if printf \'%s\\n\' "$status" | grep -q \'^Account: [^ ]*@\'; then echo "openbot is still signed in after removing the copied identity" >&2; exit 1; fi; exit 0',
+    ];
+    return `sudo bash -s <<'OPENBOT_REIDENTIFY'\n${lines.join("\n")}\nOPENBOT_REIDENTIFY`;
+}
 export async function run(ctx, args) {
     const { out, err } = ctx.output;
     const dry = (line) => out(`[dry-run] ${line}`);
@@ -10,7 +58,7 @@ export async function run(ctx, args) {
         err(`boxd-openbot: ${redact(message, claim)}`);
         return 1;
     };
-    const usage = "usage: boxd-openbot fork SRC NEW [--delete-after DUR] [--claim-file PATH | --claim-env VAR] [--force]";
+    const usage = "usage: boxd-openbot fork SRC NEW [--delete-after DUR] [--claim-file PATH | --claim-env VAR] [--reidentify] [--force]";
     const usageError = (message) => {
         err(`boxd-openbot: ${message}`);
         err(usage);
@@ -47,7 +95,11 @@ export async function run(ctx, args) {
     if (claimEnv === "") {
         return fail("--claim-env needs an environment variable name");
     }
+    const reidentify = flagBool(args, "reidentify");
     const force = flagBool(args, "force");
+    if (reidentify && !hasClaim) {
+        return fail("--reidentify requires a claim: pass --claim-file PATH or --claim-env VAR");
+    }
     const deleteAfterRaw = flagString(args, "delete-after");
     let deleteAfterSeconds;
     if (deleteAfterRaw !== undefined) {
@@ -76,6 +128,20 @@ export async function run(ctx, args) {
             return fail("no claim was read; refusing to continue with an empty claim");
         }
     }
+    const emit = (result) => {
+        const stdout = redact(result.stdout, claim).replace(/\n+$/, "");
+        if (stdout) {
+            for (const line of stdout.split("\n")) {
+                out(line);
+            }
+        }
+        const stderr = redact(result.stderr, claim).replace(/\n+$/, "");
+        if (stderr) {
+            for (const line of stderr.split("\n")) {
+                err(line);
+            }
+        }
+    };
     const obName = isValidServerName(newName) ? newName : undefined;
     const claimLoginCommand = `sudo -u openbot -H openbot login --claim${obName !== undefined ? ` --name ${obName}` : ""}`;
     const warnIdentity = () => {
@@ -128,11 +194,43 @@ export async function run(ctx, args) {
         out("  (Add server -> Other options -> New server on another computer) and pass it");
         out("  next time with --claim-file PATH or --claim-env VAR.");
     };
+    const printStatusBlock = (label, result) => {
+        out("");
+        out(label);
+        const text = redact(result.stdout, claim).replace(/\n+$/, "");
+        if (text) {
+            for (const line of text.split("\n")) {
+                out(line);
+            }
+        }
+    };
     if (ctx.dryRun) {
-        dry(`boxd machine exec ${src} -- '${OPENBOT_STATUS_COMMAND}'    # refuse if signed in unless --force`);
-        dry(`boxd machine get ${src} --json`);
         const labelArgs = `--label app=${LABELS.app} --label created-by=${LABELS["created-by"]}`;
         const deleteArg = deleteAfterRaw !== undefined ? ` --delete-after '${deleteAfterRaw}'` : "";
+        if (reidentify) {
+            const boxdOnly = boxdOnlyEgress(ctx.env);
+            dry(`boxd machine get ${src} --json`);
+            dry(`boxd machine egress get ${src}    # prev = getEgressAllow(${src})`);
+            dry(`boxd machine egress set ${src} ${JSON.stringify(boxdOnly)}    # BOXD_ONLY blocks OpenBot; prev is restored in finally`);
+            dry(`boxd machine fork ${src} ${newName} ${labelArgs}${deleteArg} --json`);
+            dry(`# self-fork guard: if os.hostname() === ${newName}, exit 0 silently (duplicate CLI inside the fork)`);
+            dry(`boxd machine egress set ${src} prev    # restore ${src}'s previous allowlist in finally`);
+            const scriptLines = reidentifyCleanupScript(src).split("\n");
+            dry(`boxd machine exec ${newName} -- '${scriptLines[0] ?? ""}'    # offline cleanup of the copied OpenBot identity`);
+            for (const line of scriptLines.slice(1)) {
+                dry(`  ${line}`);
+            }
+            dry(`boxd machine egress set ${newName} prev    # restore the source's original allowlist on the copy`);
+            dry(`printf '%s\\n' '<redacted>' | boxd machine exec ${newName} -- '${claimLoginCommand}'`);
+            dry(`boxd machine exec ${newName} -- '${OPENBOT_STATUS_COMMAND}'    # verify the copy is signed in`);
+            dry(`boxd machine exec ${src} -- '${OPENBOT_STATUS_COMMAND}'    # verify the source is still signed in/online`);
+            if (obName === undefined) {
+                out(`# --name omitted for claim login: '${newName}' is not a 6-32 character OpenBot server name; OpenBot uses "OpenBot" (rename later with: sudo openbot name <name>)`);
+            }
+            return 0;
+        }
+        dry(`boxd machine exec ${src} -- '${OPENBOT_STATUS_COMMAND}'    # refuse if signed in unless --force`);
+        dry(`boxd machine get ${src} --json`);
         dry(`boxd machine fork ${src} ${newName} ${labelArgs}${deleteArg} --json`);
         if (hasClaim) {
             dry(`printf '%s\\n' '<redacted>' | boxd machine exec ${newName} -- '${claimLoginCommand}'`);
@@ -159,6 +257,172 @@ export async function run(ctx, args) {
     }
     catch (error) {
         return fail(`could not get machine ${src}: ${errorMessage(error)}`);
+    }
+    if (reidentify) {
+        const reidentifyClaim = claim;
+        if (reidentifyClaim === undefined) {
+            return fail("--reidentify requires a claim: pass --claim-file PATH or --claim-env VAR");
+        }
+        const boxdOnly = boxdOnlyEgress(ctx.env);
+        const identityBackup = `/var/lib/openbot/identity-from-${src}`;
+        const failAfterFork = (machine, message) => {
+            err(`boxd-openbot: ${redact(message, claim)}`);
+            err(`  The copy ${newName} (${machine.id}) still exists. Its OpenBot is stopped or offline; its copied identity files are backed up at ${identityBackup}.`);
+            err(`  Destroy the copy with: boxd-openbot destroy ${newName}`);
+            err(`  The source ${src} was left untouched beyond restoring its egress allowlist.`);
+            return 1;
+        };
+        let prev = [];
+        let hasPrev = false;
+        let forked;
+        let selfForked = false;
+        let stage = "getEgress";
+        let failure;
+        let failed = false;
+        try {
+            prev = await api.getEgressAllow(source.id);
+            hasPrev = true;
+            stage = "setEgress";
+            await api.setEgressAllow(source.id, boxdOnly);
+            stage = "fork";
+            forked = await api.forkMachine(source.id, {
+                name: newName,
+                labels: { ...LABELS },
+                ...(deleteAfterSeconds !== undefined ? { deleteAfterSeconds } : {}),
+            });
+            // If this CLI runs inside the source VM, the fork also copied this
+            // process and our hostname is now the new machine's name: we are the
+            // duplicate in the copy, so exit silently without touching anything.
+            if (deps.hostname() === newName) {
+                selfForked = true;
+                return 0;
+            }
+        }
+        catch (error) {
+            failed = true;
+            failure = error;
+        }
+        finally {
+            if (!selfForked && hasPrev) {
+                try {
+                    await api.setEgressAllow(source.id, prev);
+                }
+                catch (restoreError) {
+                    if (!failed) {
+                        failed = true;
+                        failure = restoreError;
+                        stage = "restore";
+                    }
+                }
+            }
+        }
+        if (failed) {
+            if (stage === "getEgress") {
+                return fail(`could not read egress allowlist for ${src}: ${errorMessage(failure)}`);
+            }
+            if (stage === "setEgress") {
+                return fail(`could not set blocking egress allowlist on ${src}: ${errorMessage(failure)}`);
+            }
+            if (stage === "restore") {
+                if (forked !== undefined) {
+                    return failAfterFork(forked, `could not restore egress allowlist on ${src}: ${errorMessage(failure)}`);
+                }
+                return fail(`could not restore egress allowlist on ${src}: ${errorMessage(failure)}`);
+            }
+            return fail(`could not fork ${src} to ${newName}: ${errorMessage(failure)}`);
+        }
+        if (forked === undefined) {
+            return fail(`fork of ${src} did not return a machine`);
+        }
+        const copy = forked;
+        const forkedUrl = copy.url ? ` at ${displayUrl(copy.url)}` : "";
+        out("");
+        out(`Machine ${newName} was forked from ${src}${forkedUrl}.`);
+        step(`Resetting the copied OpenBot identity on ${newName} (offline)`);
+        let cleanupResult;
+        try {
+            cleanupResult = await api.exec(copy.id, reidentifyCleanupScript(src));
+        }
+        catch (error) {
+            return failAfterFork(copy, `could not reset the copied OpenBot identity on ${newName}: ${errorMessage(error)}`);
+        }
+        if (cleanupResult.exitCode !== 0) {
+            const detail = redact(`${cleanupResult.stdout}${cleanupResult.stderr}`, claim).trim();
+            if (detail) {
+                for (const line of detail.split("\n")) {
+                    err(line);
+                }
+            }
+            return failAfterFork(copy, `resetting the copied OpenBot identity failed on ${newName} (exit code ${cleanupResult.exitCode})`);
+        }
+        step(`Restoring egress on ${newName} to the source's original allowlist`);
+        try {
+            await api.setEgressAllow(copy.id, prev);
+        }
+        catch (error) {
+            return failAfterFork(copy, `could not restore egress allowlist on ${newName}: ${errorMessage(error)}`);
+        }
+        step(`Signing ${newName} in with the claim`);
+        let loginResult;
+        try {
+            loginResult = await api.exec(copy.id, claimLoginCommand, {
+                stdin: `${reidentifyClaim}\n`,
+            });
+        }
+        catch (error) {
+            return failAfterFork(copy, `could not sign ${newName} in with the claim: ${errorMessage(error)}`);
+        }
+        emit(loginResult);
+        if (loginResult.exitCode !== 0) {
+            return failAfterFork(copy, `OpenBot claim sign-in failed on ${newName} (exit code ${loginResult.exitCode})`);
+        }
+        step(`Verifying OpenBot on ${newName} and ${src}`);
+        let copyStatusResult;
+        try {
+            copyStatusResult = await api.exec(copy.id, OPENBOT_STATUS_COMMAND);
+        }
+        catch (error) {
+            return failAfterFork(copy, `could not verify OpenBot sign-in on ${newName}: ${errorMessage(error)}`);
+        }
+        if (copyStatusResult.exitCode !== 0) {
+            return failAfterFork(copy, `'sudo openbot status' failed on ${newName} after the claim (try: boxd-openbot logs ${newName})`);
+        }
+        const copyStatus = parseStatus(copyStatusResult.stdout);
+        if (!copyStatus.signedIn) {
+            return failAfterFork(copy, `OpenBot on ${newName} is not signed in after redeeming the claim`);
+        }
+        let sourceStatusResult;
+        try {
+            sourceStatusResult = await api.exec(source.id, OPENBOT_STATUS_COMMAND);
+        }
+        catch (error) {
+            return failAfterFork(copy, `could not verify the source ${src} is still signed in: ${errorMessage(error)}`);
+        }
+        if (sourceStatusResult.exitCode !== 0) {
+            return failAfterFork(copy, `'sudo openbot status' failed on source ${src} after the fork`);
+        }
+        const sourceStatus = parseStatus(sourceStatusResult.stdout);
+        if (!sourceStatus.signedIn) {
+            return failAfterFork(copy, `source ${src} is not signed in to OpenBot after the reidentify fork`);
+        }
+        if (sourceStatus.server !== undefined &&
+            !/online/i.test(sourceStatus.server)) {
+            return failAfterFork(copy, `source ${src} is not online after the reidentify fork (Server: ${sourceStatus.server})`);
+        }
+        printStatusBlock(`Copy ${newName} - sudo openbot status:`, copyStatusResult);
+        printStatusBlock(`Source ${src} - sudo openbot status:`, sourceStatusResult);
+        out("");
+        out(`OpenBot on ${newName} is signed in with the claim. The agents, chats and files were copied to the new server.`);
+        if (obName !== undefined) {
+            out(`The new server appears in the OpenBot app as '${obName}'.`);
+        }
+        else {
+            out("The new server appears in the OpenBot app as 'OpenBot'.");
+            printClaimRename();
+        }
+        out(`The source ${src} is still signed in and online.`);
+        printUsefulCommands();
+        return 0;
     }
     let sourceStatus;
     let plainFork = false;
@@ -211,20 +475,6 @@ export async function run(ctx, args) {
         err(`boxd-openbot: ${redact(message, claim)}`);
         err(`  The fork ${newName} (${forked.id}) still exists; destroy it with: boxd-openbot destroy ${newName}`);
         return 1;
-    };
-    const emit = (result) => {
-        const stdout = redact(result.stdout, claim).replace(/\n+$/, "");
-        if (stdout) {
-            for (const line of stdout.split("\n")) {
-                out(line);
-            }
-        }
-        const stderr = redact(result.stderr, claim).replace(/\n+$/, "");
-        if (stderr) {
-            for (const line of stderr.split("\n")) {
-                err(line);
-            }
-        }
     };
     if (plainFork) {
         if (hasClaim) {

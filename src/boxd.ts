@@ -302,6 +302,23 @@ export function createBoxdApi(opts: CreateBoxdApiOptions = {}): BoxdApi {
 			}
 		},
 
+		async getEgressAllow(id: string): Promise<string[]> {
+			try {
+				const machine = await client.machines.get(id);
+				return machine.egressAllow ?? [];
+			} catch (err) {
+				throw fail(`get egress allowlist for machine ${id}`, err);
+			}
+		},
+
+		async setEgressAllow(id: string, entries: string[]): Promise<string[]> {
+			try {
+				return await client.machines.setEgressAllow(id, entries);
+			} catch (err) {
+				throw fail(`set egress allowlist for machine ${id}`, err);
+			}
+		},
+
 		async close(): Promise<void> {
 			try {
 				await client.close();

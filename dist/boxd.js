@@ -235,6 +235,23 @@ export function createBoxdApi(opts = {}) {
                 throw fail(`set idle timeouts on machine ${id}`, err);
             }
         },
+        async getEgressAllow(id) {
+            try {
+                const machine = await client.machines.get(id);
+                return machine.egressAllow ?? [];
+            }
+            catch (err) {
+                throw fail(`get egress allowlist for machine ${id}`, err);
+            }
+        },
+        async setEgressAllow(id, entries) {
+            try {
+                return await client.machines.setEgressAllow(id, entries);
+            }
+            catch (err) {
+                throw fail(`set egress allowlist for machine ${id}`, err);
+            }
+        },
         async close() {
             try {
                 await client.close();

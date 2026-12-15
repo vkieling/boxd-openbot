@@ -4,7 +4,7 @@ import { parseArgs } from "../src/args.ts";
 import { run as runBake } from "../src/commands/bake.ts";
 import { run as runCreate } from "../src/commands/create.ts";
 import { run as runDestroy } from "../src/commands/destroy.ts";
-import { run as runFork } from "../src/commands/fork.ts";
+import { boxdOnlyEgress, deps, run as runFork } from "../src/commands/fork.ts";
 import { run as runList } from "../src/commands/list.ts";
 import { run as runLogs } from "../src/commands/logs.ts";
 import { run as runStatus } from "../src/commands/status.ts";
@@ -672,6 +672,323 @@ test("fork dry-run with a claim prints the redacted login and verifies", async (
 	assert.equal(allOutput(ctx).join("\n").includes("secret123"), false);
 });
 
+test("boxdOnlyEgress adds boxd hosts and the configured boxd API hosts", () => {
+	assert.deepEqual(boxdOnlyEgress({}), ["boxd.sh", "*.boxd.sh"]);
+	assert.deepEqual(
+		boxdOnlyEgress({
+			BOXD_BASE_URL: "https://api.boxd.test/v1",
+			BOXD_API_URL: "https://console.boxd.test",
+		}),
+		["boxd.sh", "*.boxd.sh", "api.boxd.test", "console.boxd.test"],
+	);
+	assert.deepEqual(boxdOnlyEgress({ BOXD_BASE_URL: "https://boxd.sh" }), [
+		"boxd.sh",
+		"*.boxd.sh",
+	]);
+});
+
+test("fork --reidentify isolates egress, resets the copy identity and signs it in", async () => {
+	const fake = new FakeBoxd();
+	const source = await seedMachine(fake, "source-one");
+	await fake.setEgressAllow(source.id, ["api.example.com"]);
+	fake.calls.length = 0;
+	const observed: Array<{ id: string; command: string; stdin?: string }> = [];
+	let egressAtCleanup: string[] | undefined;
+	fake.onExec = (id: string, command: string, stdin?: string): ExecOutput => {
+		observed.push({ id, command, stdin });
+		if (command.includes("OPENBOT_REIDENTIFY")) {
+			egressAtCleanup = [...(fake.egressAllow.get(id) ?? [])];
+			return ok(SIGNED_OUT_STATUS);
+		}
+		if (command.includes("login --claim")) {
+			return ok("signed in\n");
+		}
+		if (command === OPENBOT_STATUS_COMMAND) {
+			return ok(SIGNED_IN_STATUS);
+		}
+		return ok();
+	};
+	const ctx = makeContext({
+		fake,
+		env: {
+			X: "claim_reid-1",
+			BOXD_BASE_URL: "https://api.boxd.test/v1",
+			BOXD_API_URL: "https://console.boxd.test",
+		},
+	});
+
+	const code = await runFork(
+		ctx,
+		parsed("fork", "source-one", "new-one", "--reidentify", "--claim-env", "X"),
+	);
+	assert.equal(code, 0);
+	const copy = [...fake.machines.values()].find(
+		(machine) => machine.name === "new-one",
+	);
+	assert.ok(copy);
+	assert.notEqual(copy.id, source.id);
+	const expectedBoxdOnly = [
+		"boxd.sh",
+		"*.boxd.sh",
+		"api.boxd.test",
+		"console.boxd.test",
+	];
+	assert.deepEqual(methodNames(fake), [
+		"getMachine",
+		"getEgressAllow",
+		"setEgressAllow",
+		"forkMachine",
+		"setEgressAllow",
+		"exec",
+		"setEgressAllow",
+		"exec",
+		"exec",
+		"exec",
+	]);
+	assert.deepEqual(fake.calls[0]?.args, ["source-one"]);
+	assert.deepEqual(fake.calls[1]?.args, [source.id]);
+	assert.deepEqual(fake.calls[2]?.args, [source.id, expectedBoxdOnly]);
+	assert.deepEqual(fake.calls[3]?.args, [
+		source.id,
+		{ name: "new-one", labels: { ...LABELS } },
+	]);
+	assert.deepEqual(fake.calls[4]?.args, [source.id, ["api.example.com"]]);
+
+	// The fork inherited the blocking egress list, and both machines end with
+	// the source's original allowlist.
+	assert.deepEqual(egressAtCleanup, expectedBoxdOnly);
+	assert.deepEqual(fake.egressAllow.get(source.id), ["api.example.com"]);
+	assert.deepEqual(fake.egressAllow.get(copy.id), ["api.example.com"]);
+
+	const cleanupCall = fake.calls[5];
+	assert.equal(cleanupCall?.args[0], copy.id);
+	const script = cleanupCall?.args[1] as string;
+	assert.match(script, /^sudo bash -s/);
+	assert.match(script, /systemctl stop openbot/);
+	assert.match(script, /D=\/var\/lib\/openbot\/\.config\/OpenBot/);
+	assert.match(script, /B=\/var\/lib\/openbot\/identity-from-source-one/);
+	assert.match(script, /install -d -o openbot -g openbot -m 700/);
+	for (const file of [
+		"openbot-team-server-v2.json",
+		"openbot-central-auth-v1.bin",
+		"openbot-analytics-install-id-v1.json",
+	]) {
+		assert.ok(script.includes(file), `cleanup script should mention ${file}`);
+		assert.match(
+			script,
+			new RegExp(
+				`if \\[ -e "\\$D/${file.replaceAll(".", "\\.")}" \\]; then mv -f "\\$D/${file.replaceAll(".", "\\.")}" "\\$B/${file.replaceAll(".", "\\.")}"; fi`,
+			),
+		);
+	}
+	assert.match(script, /rm -f \/etc\/machine-id \/var\/lib\/dbus\/machine-id/);
+	assert.match(script, /systemd-machine-id-setup/);
+	assert.match(script, /ln -sf \/etc\/machine-id \/var\/lib\/dbus\/machine-id/);
+	assert.match(script, /systemctl restart systemd-journald/);
+	assert.match(script, /systemctl start openbot/);
+	assert.match(script, /openbot status/);
+	assert.match(script, /-lt 60/);
+	assert.ok(
+		script.indexOf("openbot logout") > -1 &&
+			script.indexOf("openbot logout") < script.indexOf("mv -f"),
+	);
+	assert.equal(script.includes("flight-check"), false);
+
+	assert.deepEqual(fake.calls[6]?.args, [copy.id, ["api.example.com"]]);
+	const loginCall = fake.calls[7];
+	assert.equal(loginCall?.args[0], copy.id);
+	assert.notEqual(loginCall?.args[0], source.id);
+	assert.equal(
+		loginCall?.args[1],
+		"sudo -u openbot -H openbot login --claim --name new-one",
+	);
+	const meta = loginCall?.args[2] as Record<string, unknown>;
+	assert.equal(meta.stdinLength, "claim_reid-1\n".length);
+	assert.equal("stdin" in meta, false);
+	assert.deepEqual(fake.calls[8]?.args, [copy.id, OPENBOT_STATUS_COMMAND, {}]);
+	assert.deepEqual(fake.calls[9]?.args, [
+		source.id,
+		OPENBOT_STATUS_COMMAND,
+		{},
+	]);
+
+	const outText = ctx.out.join("\n");
+	assert.match(outText, /Machine new-one was forked from source-one/);
+	assert.match(outText, /The agents, chats and files were copied/);
+	assert.match(outText, /new server appears in the OpenBot app as 'new-one'/);
+	assert.match(outText, /Source source-one - sudo openbot status:/);
+	assert.match(outText, /Copy new-one - sudo openbot status:/);
+	assert.match(outText, /still signed in and online/);
+
+	assert.equal(allOutput(ctx).join("\n").includes("claim_reid-1"), false);
+	assert.equal(JSON.stringify(fake.calls).includes("claim_reid-1"), false);
+	const loginObserved = observed.find((entry) =>
+		entry.command.includes("login --claim"),
+	);
+	assert.ok(loginObserved);
+	assert.equal(loginObserved.id, copy.id);
+	assert.equal(loginObserved.stdin, "claim_reid-1\n");
+	for (const entry of observed) {
+		assert.equal(entry.command.includes("claim_reid-1"), false);
+		if (entry !== loginObserved) {
+			assert.equal(entry.stdin, undefined);
+		}
+	}
+});
+
+test("fork --reidentify restores the source egress when forkMachine throws", async () => {
+	const fake = new FakeBoxd();
+	const source = await seedMachine(fake, "source-one");
+	await fake.setEgressAllow(source.id, ["api.example.com"]);
+	fake.calls.length = 0;
+	fake.failNext("forkMachine", new Error("fork quota exceeded"));
+	const ctx = makeContext({ fake, env: { X: "claim_reid-2" } });
+
+	const code = await runFork(
+		ctx,
+		parsed("fork", "source-one", "new-one", "--reidentify", "--claim-env", "X"),
+	);
+	assert.equal(code, 1);
+	assert.deepEqual(methodNames(fake), [
+		"getMachine",
+		"getEgressAllow",
+		"setEgressAllow",
+		"forkMachine",
+		"setEgressAllow",
+	]);
+	assert.deepEqual(fake.calls[2]?.args, [source.id, ["boxd.sh", "*.boxd.sh"]]);
+	assert.deepEqual(fake.calls[4]?.args, [source.id, ["api.example.com"]]);
+	assert.deepEqual(fake.egressAllow.get(source.id), ["api.example.com"]);
+	assert.match(ctx.err.join("\n"), /could not fork source-one to new-one/);
+	assert.equal(ctx.err.join("\n").includes("claim_reid-2"), false);
+});
+
+test("fork --reidentify self-fork guard exits 0 without further calls", async () => {
+	const fake = new FakeBoxd();
+	await seedMachine(fake, "source-one");
+	const originalHostname = deps.hostname;
+	deps.hostname = () => "new-one";
+	try {
+		const ctx = makeContext({ fake, env: { X: "claim_reid-3" } });
+		const code = await runFork(
+			ctx,
+			parsed(
+				"fork",
+				"source-one",
+				"new-one",
+				"--reidentify",
+				"--claim-env",
+				"X",
+			),
+		);
+		assert.equal(code, 0);
+		assert.deepEqual(methodNames(fake), [
+			"getMachine",
+			"getEgressAllow",
+			"setEgressAllow",
+			"forkMachine",
+		]);
+		assert.deepEqual(ctx.out, []);
+		assert.deepEqual(ctx.err, []);
+	} finally {
+		deps.hostname = originalHostname;
+	}
+});
+
+test("fork --reidentify refuses without a claim and dry-run makes no calls", async () => {
+	const fake = new FakeBoxd();
+	const ctx = makeContext({ fake });
+	const code = await runFork(
+		ctx,
+		parsed("fork", "source-one", "new-one", "--reidentify"),
+	);
+	assert.equal(code, 1);
+	assert.equal(ctx.boxdCalls, 0);
+	assert.equal(fake.calls.length, 0);
+	assert.match(ctx.err.join("\n"), /--reidentify requires a claim/);
+
+	const dryCtx = makeContext({ dryRun: true, env: { X: "claim_reid-4" } });
+	const dryCode = await runFork(
+		dryCtx,
+		parsed(
+			"fork",
+			"a-openbot",
+			"b-openbot",
+			"--reidentify",
+			"--claim-env",
+			"X",
+			"--dry-run",
+		),
+	);
+	assert.equal(dryCode, 0);
+	assert.equal(dryCtx.boxdCalls, 0);
+	const outText = dryCtx.out.join("\n");
+	assert.match(
+		outText,
+		/\[dry-run\] boxd machine egress set a-openbot \["boxd\.sh","\*\.boxd\.sh"\]/,
+	);
+	assert.match(outText, /\[dry-run\] boxd machine fork a-openbot b-openbot/);
+	assert.match(
+		outText,
+		/\[dry-run\] printf '%s\\n' '<redacted>' \| boxd machine exec b-openbot -- 'sudo -u openbot -H openbot login --claim --name b-openbot'/,
+	);
+	assert.match(outText, /systemctl stop openbot/);
+	assert.match(outText, /identity-from-a-openbot/);
+	assert.match(outText, /<redacted>/);
+	assert.equal(outText.includes("claim_reid-4"), false);
+	assert.match(outText, /timeout 60 openbot logout/);
+
+	const dryNoClaim = makeContext({ dryRun: true });
+	const dryNoClaimCode = await runFork(
+		dryNoClaim,
+		parsed("fork", "source-one", "new-one", "--reidentify", "--dry-run"),
+	);
+	assert.equal(dryNoClaimCode, 1);
+	assert.equal(dryNoClaim.boxdCalls, 0);
+	assert.match(dryNoClaim.err.join("\n"), /--reidentify requires a claim/);
+});
+
+test("fork --reidentify failure after fork reports the copy and identity backup", async () => {
+	const fake = new FakeBoxd();
+	const source = await seedMachine(fake, "source-one");
+	await fake.setEgressAllow(source.id, ["api.example.com"]);
+	fake.calls.length = 0;
+	fake.onExec = (_id: string, command: string) => {
+		if (command.includes("OPENBOT_REIDENTIFY")) {
+			return { stdout: "", stderr: "cleanup failed\n", exitCode: 1 };
+		}
+		return ok();
+	};
+	const ctx = makeContext({ fake, env: { X: "claim_reid-5" } });
+
+	const code = await runFork(
+		ctx,
+		parsed("fork", "source-one", "new-one", "--reidentify", "--claim-env", "X"),
+	);
+	assert.equal(code, 1);
+	const copy = [...fake.machines.values()].find(
+		(machine) => machine.name === "new-one",
+	);
+	assert.ok(copy);
+	const errText = ctx.err.join("\n");
+	assert.match(errText, /cleanup failed/);
+	assert.match(
+		errText,
+		new RegExp(`The copy new-one \\(${copy.id}\\) still exists`),
+	);
+	assert.match(errText, /Its OpenBot is stopped or offline/);
+	assert.match(errText, /\/var\/lib\/openbot\/identity-from-source-one/);
+	assert.match(errText, /boxd-openbot destroy new-one/);
+	assert.equal(errText.includes("claim_reid-5"), false);
+	assert.deepEqual(fake.egressAllow.get(source.id), ["api.example.com"]);
+	assert.deepEqual(
+		fake.calls
+			.filter((call) => call.method === "exec")
+			.map((call) => call.args[0]),
+		[copy.id],
+	);
+});
+
 test("bake warns when signed in and saves the snapshot", async () => {
 	const fake = new FakeBoxd();
 	const machine = await seedMachine(fake);
@@ -1062,8 +1379,9 @@ test("args parser handles globals, aliases, help and errors", () => {
 		);
 		assert.match(
 			forkHelp.text,
-			/\[--claim-file PATH \| --claim-env VAR\] \[--force\] \[--dry-run\]/,
+			/\[--claim-file PATH \| --claim-env VAR\] \[--reidentify\] \[--force\] \[--dry-run\]/,
 		);
+		assert.match(forkHelp.text, /--reidentify/);
 		assert.match(forkHelp.text, /--claim-file PATH/);
 		assert.match(forkHelp.text, /--claim-env VAR/);
 		assert.match(forkHelp.text, /--force/);

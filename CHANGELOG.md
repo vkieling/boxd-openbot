@@ -21,6 +21,12 @@ Initial TypeScript release. Replaces the bash prototype kept in `legacy/`.
 - `fork SOURCE NEW_NAME`: creates a new machine from an existing one; refuses
   signed-in servers unless `--force`, and can sign the fork in with a claim
   (`--claim-file` / `--claim-env`).
+- `fork SOURCE NEW_NAME --reidentify --claim-file/--claim-env`: clones a
+  signed-in OpenBot server, agents included, into a separately registered
+  server; briefly blocks OpenBot's account service on the source (about 1 s
+  offline), forks with a boxd-only egress allowlist, moves the copied server
+  identity files aside, resets the copy's machine-id, restores egress, signs
+  the copy in with the claim and verifies both servers.
 - `bake NAME SNAPSHOT`: warns if the server is signed in, then saves a boxd
   snapshot to use as a template.
 - `status NAME`, `list`, `logs NAME [-n N]`, and `destroy NAME [-y]`.

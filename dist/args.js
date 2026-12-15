@@ -46,12 +46,12 @@ takes an 'openbot-installed' checkpoint, and prints next steps (ssh +
 
 Claims come from the OpenBot desktop app: Add server -> Other options -> New
 server on another computer. They work once and expire after 15 minutes.`;
-const forkHelp = `Usage: boxd-openbot fork SRC NEW [--delete-after DUR] [--claim-file PATH | --claim-env VAR] [--force] [--dry-run]
+const forkHelp = `Usage: boxd-openbot fork SRC NEW [--delete-after DUR] [--claim-file PATH | --claim-env VAR] [--reidentify] [--force] [--dry-run]
 
 Forks the boxd machine SRC into a new machine NEW labeled app=openbot and
 created-by=boxd-openbot.
 
-Before forking, fork checks \`sudo openbot status\` on SRC:
+Without --reidentify, fork checks \`sudo openbot status\` on SRC:
   - If SRC is signed in to OpenBot, fork refuses: a fork copies the machine's
     memory and disk, including the signed-in OpenBot server identity (account
     session + keyring), so both machines would claim to be the same server.
@@ -69,9 +69,32 @@ Before forking, fork checks \`sudo openbot status\` on SRC:
   - If OpenBot status cannot be determined (exec error), fork refuses unless
     --force is given.
 
+With --reidentify (requires a claim), fork clones a signed-in server, agents
+included, into a new, separately registered server:
+  1. Temporarily sets SRC's egress allowlist to boxd only (blocks OpenBot; the
+     source is offline from OpenBot for about 1 s, then restored in finally).
+  2. Forks SRC into NEW, which inherits the boxd-only allowlist so its copied
+     OpenBot process cannot reach OpenBot's account service as the old identity.
+  3. On the copy, still cut off from OpenBot: signs out locally (it can't
+     reach OpenBot, so the source's session is not revoked), stops openbot,
+     moves the copied server ID/key pair, session and analytics install ID to
+     /var/lib/openbot/identity-from-SRC, regenerates the machine-id, restarts
+     journald, starts openbot and waits up to 60 s for \`openbot status\` to
+     answer signed out or unconfigured.
+  4. Restores the source's original allowlist on the copy, signs in with
+     \`sudo -u openbot -H openbot login --claim --name NEW\` (claim only on
+     stdin), verifies both servers with \`sudo openbot status\`, and prints them.
+  If this CLI runs inside the source VM, the copy's hostname is NEW and the
+  duplicate CLI exits 0 silently without doing anything else.
+  If anything fails after the fork, the copy is left for inspection with its
+  identity backup at /var/lib/openbot/identity-from-SRC and the output says how
+  to destroy it.
+
   --delete-after DUR        Destroy the fork after DUR (3600, 90m, 2h, 7d).
   --claim-file PATH         One-time OpenBot server claim, read from PATH.
   --claim-env VAR           One-time OpenBot server claim, read from VAR.
+  --reidentify              Clone a signed-in server, agents included, into a
+                            separately registered server. Requires a claim.
   --force                   Fork a signed-in server (or when status is
                             unknown) anyway; the fork copies its identity.
   --dry-run                 Print the commands instead of running them.`;
@@ -159,7 +182,7 @@ export const COMMANDS = [
     {
         name: "fork",
         aliases: [],
-        usage: "boxd-openbot fork SRC NEW [--delete-after DUR] [--claim-file PATH | --claim-env VAR] [--force]",
+        usage: "boxd-openbot fork SRC NEW [--delete-after DUR] [--claim-file PATH | --claim-env VAR] [--reidentify] [--force]",
         summary: "Fork a machine as a new OpenBot server",
         minPositionals: 2,
         maxPositionals: 2,
@@ -183,6 +206,11 @@ export const COMMANDS = [
                 takesValue: true,
                 valueName: "VAR",
                 description: "Read a one-time OpenBot server claim from VAR",
+            },
+            {
+                name: "reidentify",
+                takesValue: false,
+                description: "Clone a signed-in server into a separately registered server (requires a claim)",
             },
             {
                 name: "force",
@@ -274,7 +302,7 @@ Usage:
 
 Commands:
   create NAME [options]   Create a boxd machine, install OpenBot, checkpoint, print next steps
-  fork SRC NEW [--delete-after DUR] [--claim-file PATH | --claim-env VAR] [--force]
+  fork SRC NEW [--delete-after DUR] [--claim-file PATH | --claim-env VAR] [--reidentify] [--force]
                           Fork a machine as another OpenBot server
   bake NAME SNAP          Save an installed (ideally not signed-in) server as a reusable snapshot
   status NAME             Show the boxd machine status and \`sudo openbot status\`
@@ -302,6 +330,7 @@ fork options:
   --delete-after DUR        Destroy the fork after DUR (e.g. 2h, 7d)
   --claim-file PATH         Read a one-time OpenBot server claim from PATH (never echoed)
   --claim-env VAR           Read a one-time OpenBot server claim from environment variable VAR
+  --reidentify              Clone a signed-in server, agents included, into a separately registered server (requires a claim)
   --force                   Fork a signed-in server anyway (copies the OpenBot identity)
 
 Examples:
