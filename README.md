@@ -22,6 +22,11 @@ included, with one claim. The fork wait is sped up 4×.
 
 ![boxd-openbot fork kind-foam kind-foam-2 --reidentify](assets/demo-fork.gif)
 
+The same clone, started from a chat: an OpenBot agent on `kind-foam` clones its
+own server with the [`openbot-clone` skill](#skills); the new server appears in
+the app and as a boxd machine. Waits are sped up.
+([MP4, 81 s](assets/demo-openbot-clone.mp4))
+
 ## Install
 
 The package is not on npm yet. Install it from GitHub:

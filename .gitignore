@@ -4,3 +4,6 @@ node_modules/
 .env.*
 coverage/
 .DS_Store
+
+# raw screen recordings (may show private data)
+assets/Screen Recording*
