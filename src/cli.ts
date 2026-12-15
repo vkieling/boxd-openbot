@@ -1,5 +1,7 @@
 #!/usr/bin/env node
 
+import { spawnSync } from "node:child_process";
+import { existsSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { createInterface } from "node:readline";
 import { parseArgs } from "./args.ts";
@@ -151,6 +153,29 @@ export async function main(
 	}
 }
 
-main().then((code) => {
-	process.exitCode = code;
-});
+// Inside a boxd machine, HTTPS from the machine goes through boxd's egress
+// proxy (which also swaps a host-bound secret's placeholder for its value),
+// so Node must trust boxd's egress CA. boxd sets NODE_EXTRA_CA_CERTS for its
+// own users, but agent CLIs (Claude Code, Codex) drop NODE_* variables from
+// the commands they run. Node reads that variable only at startup, so run
+// this CLI once more with it set.
+const BOXD_EGRESS_CA = "/usr/local/share/ca-certificates/boxd-egress.crt";
+if (
+	!process.env.NODE_EXTRA_CA_CERTS &&
+	!process.env.BOXD_OPENBOT_REEXEC &&
+	existsSync(BOXD_EGRESS_CA)
+) {
+	const child = spawnSync(process.execPath, process.argv.slice(1), {
+		stdio: "inherit",
+		env: {
+			...process.env,
+			NODE_EXTRA_CA_CERTS: BOXD_EGRESS_CA,
+			BOXD_OPENBOT_REEXEC: "1",
+		},
+	});
+	process.exitCode = child.status ?? 1;
+} else {
+	main().then((code) => {
+		process.exitCode = code;
+	});
+}
